@@ -36,10 +36,13 @@ def main() -> None:
     ap.add_argument("--metric", default="f1")
     ap.add_argument("--show", default=None, help="question type to print examples for")
     ap.add_argument("--examples", type=int, default=5)
+    ap.add_argument("--exclude-episodes", nargs="*", default=[], help="e.g. the dev conversation")
+    ap.add_argument("--bootstrap", type=int, default=10000,
+                    help="paired bootstrap resamples for the difference of each system vs the first")
     args = ap.parse_args()
 
     runs = {s: load(Path(args.folder) / s / "predictions.jsonl") for s in args.systems}
-    shared = set.intersection(*(set(r) for r in runs.values()))
+    shared = {k for k in set.intersection(*(set(r) for r in runs.values())) if k[0] not in args.exclude_episodes}
     print(f"{len(shared)} questions answered by all of: {', '.join(args.systems)}")
     if not shared:
         return
@@ -65,6 +68,32 @@ def main() -> None:
         abst = [mean(float(says_unanswerable(runs[s][k]["pred"])) for k in ans) for s in args.systems]
         print(f"{'answerable only':26s} {len(ans):4d} " + " ".join(f"{v:12.3f}" for v in f1a))
         print(f"{'says not mentioned (ans.)':26s} {'':4s} " + " ".join(f"{v:12.3f}" for v in abst))
+
+    if args.bootstrap and len(args.systems) > 1:
+        import random
+        base = args.systems[0]
+        print(f"\nPaired bootstrap vs {base} ({args.bootstrap} resamples, resampling whole episodes):")
+        by_ep = defaultdict(list)
+        for k in shared:
+            by_ep[k[0]].append(k)
+        eps = sorted(by_ep)
+        rng = random.Random(0)
+        for s in args.systems[1:]:
+            for label, keep in (("all", lambda k: True),
+                                ("answerable", lambda k: not runs[base][k]["unanswerable"])):
+                diff = {e: [runs[s][k].get(args.metric, 0) - runs[base][k].get(args.metric, 0)
+                            for k in by_ep[e] if keep(k)] for e in eps}
+                obs = mean(d for e in eps for d in diff[e]) if any(diff.values()) else 0.0
+                if len(eps) > 1:   # resample conversations / questions as clusters
+                    units = eps
+                    draw = lambda: [d for e in rng.choices(units, k=len(units)) for d in diff[e]]
+                else:              # one episode: resample questions
+                    flat = diff[eps[0]]
+                    draw = lambda: rng.choices(flat, k=len(flat))
+                boots = sorted(mean(x) if x else 0.0 for x in (draw() for _ in range(args.bootstrap)))
+                lo, hi = boots[int(0.025 * len(boots))], boots[int(0.975 * len(boots)) - 1]
+                p = 2 * min(sum(b <= 0 for b in boots), sum(b >= 0 for b in boots)) / len(boots)
+                print(f"  {s:12s} - {base:12s} {label:10s} {obs:+.3f}  95% CI [{lo:+.3f}, {hi:+.3f}]  p~{min(p, 1):.3f}")
 
     if args.show:
         print(f"\nExamples, {args.show}:")
