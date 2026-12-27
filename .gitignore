@@ -1,6 +1,6 @@
 # Data and outputs are downloaded or produced, never committed
-data/
-results/
+/data/
+/results/
 *.jsonl
 
 # Python
