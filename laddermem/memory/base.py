@@ -23,6 +23,9 @@ class Memory(ABC):
     # Systems whose write phase is expensive (LLM extraction) set this to True so the runner caches
     # the built memory per episode and reuses it across budgets and restarts.
     cacheable = False
+    # Attributes left out of a cached build and kept from the live instance on load: clients,
+    # locks, derived indexes.
+    _no_cache: tuple[str, ...] = ("_init_kwargs",)
 
     @abstractmethod
     def write(self, turn: Turn) -> None:
@@ -40,6 +43,20 @@ class Memory(ABC):
     def stored_tokens(self) -> int:
         """Current storage size in tokens."""
 
+    def finish(self) -> None:
+        """Called once after the last write of an episode, before forgetting and retrieval.
+        Systems that batch their write work (e.g. LLM extraction per session) do it here."""
+        return None
+
+    @property
+    def cache_tag(self) -> str:
+        """Folder name for cached builds; include anything that changes the build (model, prompt)."""
+        return self.name
+
+    def fresh(self) -> "Memory":
+        """A new, empty instance with the same settings, for processing episodes in parallel."""
+        return type(self)(**getattr(self, "_init_kwargs", {}))
+
     def reset(self) -> None:
         """Clear all state before a new episode."""
         self.__init__(**getattr(self, "_init_kwargs", {}))
@@ -50,8 +67,9 @@ class Memory(ABC):
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
+        state = {k: v for k, v in self.__dict__.items() if k not in self._no_cache}
         with tmp.open("wb") as f:
-            pickle.dump(self.__dict__, f)
+            pickle.dump(state, f)
         tmp.replace(path)          # atomic, so a session that dies mid-write leaves no half file
 
     def load(self, path: str | Path) -> bool:
@@ -59,5 +77,6 @@ class Memory(ABC):
         if not path.exists():
             return False
         with path.open("rb") as f:
-            self.__dict__.update(pickle.load(f))
+            state = pickle.load(f)
+        self.__dict__.update({k: v for k, v in state.items() if k not in self._no_cache})
         return True

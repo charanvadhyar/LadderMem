@@ -9,13 +9,18 @@ Built for sessions that die without warning (Colab):
   whose questions are all done is not rebuilt at all;
 - for systems with an expensive write phase (cacheable=True), the built memory is saved per episode
   under cache_dir before forgetting, so restarts and other budgets reuse it with no LLM calls.
+
+With concurrency > 1, episodes and the questions inside each run on threads, each episode with
+its own memory instance; the LLM clients cap requests in flight, and vLLM batches them.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 from statistics import mean
@@ -75,11 +80,12 @@ def load_done(log_path: Path) -> list[dict]:
 def _build(memory: Memory, ep: Episode, cache_dir: Path | None) -> str:
     """Write the episode into memory, from the cache when possible. Returns 'cache' or 'built'."""
     memory.reset()
-    cache = cache_dir / memory.name / f"{ep.episode_id}.pkl" if (cache_dir and memory.cacheable) else None
+    cache = cache_dir / memory.cache_tag / f"{ep.episode_id}.pkl" if (cache_dir and memory.cacheable) else None
     if cache is not None and memory.load(cache):
         return "cache"
     for turn in ep.turns:
         memory.write(turn)
+    memory.finish()
     if cache is not None:
         memory.save(cache)
     return "built"
@@ -87,7 +93,8 @@ def _build(memory: Memory, ep: Episode, cache_dir: Path | None) -> str:
 
 def run(memory: Memory, episodes: list[Episode], reader: ChatClient, out_dir: str | Path,
         budget_frac: float = 1.0, read_budget: int = 2000, judge_client: ChatClient | None = None,
-        tokenizer: str | None = None, resume: bool = True, cache_dir: str | Path | None = None) -> dict:
+        tokenizer: str | None = None, resume: bool = True, cache_dir: str | Path | None = None,
+        concurrency: int = 1) -> dict:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     cache_dir = Path(cache_dir) if cache_dir else None
@@ -100,36 +107,66 @@ def run(memory: Memory, episodes: list[Episode], reader: ChatClient, out_dir: st
             log.write(json.dumps(r, default=str) + "\n")
     t0 = time.time()
     builds = {"cache": 0, "built": 0, "skipped": 0}
+    forget_stats: list[dict] = []
+    lock = threading.Lock()
+    work = [(ep, [q for q in ep.questions if (ep.episode_id, q.question_id) not in done]) for ep in episodes]
+    builds["skipped"] = sum(1 for _, todo in work if not todo)
+    work = [w for w in work if w[1]]
+    bar = tqdm(total=sum(len(t) for _, t in work), desc=memory.name)
+
     with log_path.open("a", encoding="utf-8") as log:
-        for ep in tqdm(episodes, desc=memory.name):
-            todo = [q for q in ep.questions if (ep.episode_id, q.question_id) not in done]
-            if not todo:
-                builds["skipped"] += 1
-                continue
-            builds[_build(memory, ep, cache_dir)] += 1
-            full_tokens = memory.stored_tokens()
-            if budget_frac < 1.0:
-                memory.forget(int(full_tokens * budget_frac))
-            stored = memory.stored_tokens()
-            for q in todo:
-                passages = memory.retrieve(q, read_budget)
-                pred, context = answer(reader, q, passages)
-                row = {"episode": ep.episode_id, "question_id": q.question_id, "qtype": q.qtype,
-                       "question": q.question, "gold": q.answer, "pred": pred,
-                       "unanswerable": q.unanswerable, "stored_tokens": stored, "full_tokens": full_tokens,
-                       "read_tokens": count_tokens(context, tokenizer),
-                       "retrieved_ids": [i for p in passages for i in p.source_ids],
-                       "evidence": q.evidence, **score(q, pred, judge_client)}
+        def ask(mem: Memory, ep: Episode, q: Question, stored: int, full_tokens: int) -> None:
+            passages = mem.retrieve(q, read_budget)
+            pred, context = answer(reader, q, passages)
+            row = {"episode": ep.episode_id, "question_id": q.question_id, "qtype": q.qtype,
+                   "question": q.question, "gold": q.answer, "pred": pred,
+                   "unanswerable": q.unanswerable, "stored_tokens": stored, "full_tokens": full_tokens,
+                   "read_tokens": count_tokens(context, tokenizer),
+                   "retrieved_ids": [i for p in passages for i in p.source_ids],
+                   "evidence": q.evidence, **score(q, pred, judge_client)}
+            line = json.dumps(row, default=str) + "\n"
+            with lock:
                 rows.append(row)
-                log.write(json.dumps(row, default=str) + "\n")
+                log.write(line)
                 log.flush()
                 os.fsync(log.fileno())
+                bar.update(1)
+
+        def episode(ep: Episode, todo: list[Question]) -> None:
+            mem = memory if concurrency == 1 else memory.fresh()
+            how = _build(mem, ep, cache_dir)
+            full_tokens = mem.stored_tokens()
+            fs = mem.forget(int(full_tokens * budget_frac)) if budget_frac < 1.0 else None
+            stored = mem.stored_tokens()
+            with lock:
+                builds[how] += 1
+                if fs:
+                    forget_stats.append(fs)
+            if concurrency == 1 or len(todo) == 1:
+                for q in todo:
+                    ask(mem, ep, q, stored, full_tokens)
+            else:
+                with ThreadPoolExecutor(max_workers=min(concurrency, len(todo))) as pool:
+                    list(pool.map(lambda q: ask(mem, ep, q, stored, full_tokens), todo))
+
+        if concurrency == 1:
+            for ep, todo in work:
+                episode(ep, todo)
+        else:
+            with ThreadPoolExecutor(max_workers=min(concurrency, len(work) or 1)) as pool:
+                list(pool.map(lambda w: episode(*w), work))
+    bar.close()
     summary = summarize(rows)
+    extractor = getattr(memory, "client", None)
     summary.update(system=memory.name, budget_frac=budget_frac, read_budget=read_budget,
                    episodes=len(episodes), complete=len(rows) == sum(len(e.questions) for e in episodes),
-                   builds=builds, seconds_this_session=round(time.time() - t0, 1),
+                   builds=builds, concurrency=concurrency, seconds_this_session=round(time.time() - t0, 1),
                    reader_usage_this_session=reader.usage(),
+                   extractor_usage_this_session=extractor.usage() if extractor is not None else None,
                    judge_usage_this_session=judge_client.usage() if judge_client else None)
+    if forget_stats:
+        summary["forgetting"] = {k: sum(f.get(k, 0) for f in forget_stats)
+                                 for k in ("moves", "overrides") if any(k in f for f in forget_stats)}
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
     return summary
 

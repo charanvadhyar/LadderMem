@@ -1,0 +1,107 @@
+"""LadderMem graph: extraction parsing, supersession, chain-safe forgetting, caching, retrieval."""
+
+import json
+import re
+
+from laddermem.data import load_locomo
+from laddermem.eval.runner import run
+from laddermem.graph.chain import check_invariant
+from laddermem.graph.extract import parse
+from laddermem.memory import GraphMemory
+from test_loaders_and_runner import LOCOMO, FakeReader
+
+
+class FakeExtractor:
+    """Returns facts by spotting company names, like a perfect extractor would."""
+    model = "fake-extractor"
+
+    def __init__(self):
+        self.calls = 0
+
+    def chat_many(self, batch, max_tokens=None):
+        out = []
+        for msgs in batch:
+            self.calls += 1
+            text = msgs[0]["content"]
+            turns = dict(re.findall(r"\[(D\d+:\d+)\] Asha: (.*)", text))
+            facts = []
+            for tid, line in turns.items():
+                for company in ("Infosys", "Zoho"):
+                    if company in line:
+                        facts.append({"entity": "Asha", "attribute": "employer", "value": company,
+                                      "kind": "state", "turns": [tid]})
+            out.append("```json\n" + json.dumps({"facts": facts, "summary": "Asha talked about work."}) + "\n```")
+        return out
+
+    def usage(self):
+        return {"calls": self.calls}
+
+
+def _built():
+    ep = load_locomo_tmp()
+    mem = GraphMemory(client=FakeExtractor())
+    for t in ep.turns:
+        mem.write(t)
+    mem.finish()
+    return mem, ep
+
+
+def load_locomo_tmp(tmp=[]):
+    import tempfile, pathlib
+    p = pathlib.Path(tempfile.mkdtemp()) / "l.json"
+    p.write_text(json.dumps(LOCOMO))
+    return load_locomo(p)[0]
+
+
+def test_parse_tolerates_fences_and_bad_turn_ids():
+    ex = parse('noise ```json\n{"facts":[{"entity":"A","attribute":"x","value":"1","turns":["D1:1","zz"]}],'
+               '"summary":"s"}\n```', "S1", {"D1:1"})
+    assert ex.ok and ex.facts[0].turns == ["D1:1"] and ex.summary == "s"
+    assert not parse("no json here", "S1", set()).ok
+
+
+def test_supersession_and_retrieval_show_current_value():
+    mem, ep = _built()
+    facts = [n for n in mem.nodes if mem.info[n.node_id].kind == "state"]
+    assert len(facts) == 2 and mem.stats["supersessions"] == 1
+    old, new = facts
+    assert old.superseded_by is new and old.key == ("asha", "works_at")     # synonym normalised
+    text = "\n".join(p.text for p in mem.retrieve(ep.questions[0], 2000))
+    assert "Zoho" in text and "later replaced: Zoho" in text
+    assert mem.stats["turn_nodes"] == 2                                       # Ravi's two turns
+
+
+def test_forgetting_respects_chain_safe_rule_and_budget():
+    mem, _ = _built()
+    full = mem.stored_tokens()
+    for frac in (0.75, 0.5, 0.25, 0.1, 0.0):
+        mem2, _ = _built()
+        st = mem2.forget(int(full * frac))
+        check_invariant(mem2.nodes)
+        assert mem2.stored_tokens() <= max(int(full * frac), st["summary_tokens"])
+
+
+def test_runner_caches_graph_build_across_budgets(tmp_path):
+    p = tmp_path / "l.json"
+    p.write_text(json.dumps(LOCOMO))
+    eps = load_locomo(p)
+    ext = FakeExtractor()
+    s1 = run(GraphMemory(client=ext), eps, FakeReader(), tmp_path / "b1", cache_dir=tmp_path / "c")
+    calls = ext.calls
+    s2 = run(GraphMemory(client=ext), eps, FakeReader(), tmp_path / "b5", budget_frac=0.5,
+             cache_dir=tmp_path / "c", concurrency=4)
+    assert ext.calls == calls and s2["builds"]["cache"] == 1
+    assert s1["overall"]["f1"] == 1.0 and s2["overall"]["n"] == 2
+    assert list((tmp_path / "c").iterdir())[0].name.startswith("laddermem_x1_fake-extractor")
+
+
+def test_extraction_replies_cached_by_prompt(tmp_path):
+    ep = load_locomo_tmp()
+    ext = FakeExtractor()
+    for _ in range(2):
+        mem = GraphMemory(client=ext, extract_cache=str(tmp_path))
+        for t in ep.turns:
+            mem.write(t)
+        mem.finish()
+    assert ext.calls == 2 and mem.stats["chunks_from_cache"] == 2     # second build sent nothing
+    assert mem.stats["supersessions"] == 1

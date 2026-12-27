@@ -18,15 +18,17 @@ This repository holds the method and the evaluation harness used to compare it w
 | Chain-safe demotion rule | Working, with tests |
 | LLM client for a vLLM server | Working |
 | Judge | Prompt drafted; needs validation against hand labels |
-| Memory graph write path, router, scorer | Not started |
+| LadderMem graph: extraction, supersession, chain-safe forgetting, retrieval | Working, with tests; not yet run with a real LLM |
+| Parallel LLM requests (`--concurrency`) | Working |
+| Query router, learned keep/evict scorer, topic layer | Not started (forgetting uses a fixed heuristic) |
 
 ## Layout
 
 ```
 laddermem/
   data/        schema.py, locomo.py, longmemeval.py
-  memory/      base.py (interface), full_context.py, rag.py
-  graph/       chain.py (levels, supersession chains, chain-safe demotion)
+  memory/      base.py (interface), full_context.py, rag.py, graph_memory.py (LadderMem)
+  graph/       chain.py (levels, supersession chains, chain-safe demotion), extract.py (session extraction)
   llm/         client.py (OpenAI-compatible client for vLLM)
   eval/        metrics.py, judge.py, runner.py
   tokens.py    token counting

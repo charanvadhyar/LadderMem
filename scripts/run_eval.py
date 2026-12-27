@@ -34,6 +34,8 @@ def main() -> None:
     ap.add_argument("--out", default=None, help="results folder; on Colab point it at Google Drive")
     ap.add_argument("--cache-dir", default=None, help="where built memories are cached (Drive on Colab)")
     ap.add_argument("--fresh", action="store_true", help="ignore earlier answers in --out and start over")
+    ap.add_argument("--concurrency", type=int, default=16,
+                    help="LLM requests in flight at once; vLLM batches them (1 = sequential)")
     ap.add_argument("--plain-api", action="store_true",
                     help="send no Qwen/vLLM-specific options (for hosted OpenAI-compatible APIs)")
     args = ap.parse_args()
@@ -49,11 +51,13 @@ def main() -> None:
     rc = cfg["reader"]
     extra = {} if args.plain_api else None
     reader = ChatClient(base_url=args.base_url or rc["base_url"], model=args.model or rc["model"],
-                        temperature=rc["temperature"], max_tokens=rc["max_tokens"], extra_body=extra)
+                        temperature=rc["temperature"], max_tokens=rc["max_tokens"], extra_body=extra,
+                        max_concurrent=args.concurrency)
     judge = None
     if args.judge or cfg["judge"]["enabled"]:
         jc = cfg["judge"]
-        judge = ChatClient(base_url=jc["base_url"], model=jc["model"], max_tokens=4, extra_body=extra)
+        judge = ChatClient(base_url=jc["base_url"], model=jc["model"], max_tokens=4, extra_body=extra,
+                           max_concurrent=args.concurrency)
 
     read_budget = args.read_budget or cfg["memory"]["read_budget_tokens"]
     if args.system == "full_context":
@@ -61,12 +65,21 @@ def main() -> None:
     kwargs = {"tokenizer": args.model or rc["model"]}
     if args.system == "rag":
         kwargs["embedder"] = cfg["rag"]["embedder"]
+    if args.system == "laddermem":
+        ec = cfg.get("extractor", {})
+        kwargs["client"] = ChatClient(base_url=ec.get("base_url") or args.base_url or rc["base_url"],
+                                      model=ec.get("model") or args.model or rc["model"], temperature=0.0,
+                                      max_tokens=ec.get("max_tokens", 1500), extra_body=extra,
+                                      max_concurrent=args.concurrency)
+        kwargs["chunk_tokens"] = ec.get("chunk_tokens", 6000)
+        cdir = args.cache_dir or cfg.get("cache_dir")
+        kwargs["extract_cache"] = str(Path(cdir) / "extract") if cdir else None
     memory = SYSTEMS[args.system](**kwargs)
 
     out = args.out or Path(cfg["output_dir"]) / args.benchmark / f"{args.system}_b{args.budget}"
     summary = run(memory, episodes, reader, out, budget_frac=args.budget, read_budget=read_budget,
                   judge_client=judge, tokenizer=args.model or rc["model"], resume=not args.fresh,
-                  cache_dir=args.cache_dir or cfg.get("cache_dir"))
+                  cache_dir=args.cache_dir or cfg.get("cache_dir"), concurrency=args.concurrency)
     print(json.dumps(summary, indent=2))
 
 

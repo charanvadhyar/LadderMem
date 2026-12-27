@@ -15,6 +15,12 @@ memory:
   read_budget_tokens: 2000            # retrieved context passed to the reader, same for every system
   budgets: [1.0, 0.5, 0.25, 0.10, 0.05]   # storage budget as a fraction of each history's tokens
 
+extractor:                            # LLM that builds the LadderMem graph (defaults to the reader)
+  base_url: null
+  model: null
+  max_tokens: 1500
+  chunk_tokens: 6000                  # longer sessions are split into chunks of about this size
+
 rag:
   chunk: round                        # one user turn plus the reply
   embedder: bm25                      # bm25 (no GPU) or a sentence-transformers model name

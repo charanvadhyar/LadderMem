@@ -1,0 +1,287 @@
+"""LadderMem: a versioned memory graph with chain-safe forgetting.
+
+Build (once per episode, cached):
+1. Turns are buffered per session. At finish(), every session is sent to the extractor LLM at
+   once (long sessions are split into chunks), giving facts and a session summary.
+2. Facts are added in time order. A state fact whose normalised (entity, attribute) key is
+   single-valued and already has a different current value supersedes it: the old node stays,
+   linked as history. The same value again only adds its turns to the existing node.
+3. Each turn is owned by the first fact that cites it; turns no fact cites become turn nodes.
+
+Storage levels follow the demotion ladder (graph/chain.py): VERBATIM keeps the fact and the text
+of the turns it owns, FACT keeps only the triple, SUMMARY leaves it to its session summary,
+REMOVED frees it. Session summaries are the top layer and are always kept.
+
+forget() demotes nodes under the chain-safe rule until storage fits the budget. Until the learned
+scorer exists, keep scores come from a fixed heuristic (keep_score_heuristic).
+
+Retrieval scores every stored item (facts at their level, turn nodes, summaries) with BM25,
+fills the read budget, then adds the current version of any superseded fact it picked, and shows
+the items in time order with "replaced by" notes on old versions.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import threading
+from pathlib import Path
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from ..data.schema import Question, Turn
+from ..graph.chain import FactNode, Level, forget_to_budget, link_supersession
+from ..graph.extract import (PROMPT_VERSION, SessionExtraction, build_prompt, norm_attribute,
+                             norm_entity, norm_value, parse)
+from ..tokens import count_tokens
+from .base import Memory, Passage
+from .rag import _BM25, _tok
+
+# Attributes with one current value: a new value replaces the old one. Anything else
+# (friends, pets, trips, hobbies) accumulates, which is the safe default for unknown names.
+SINGLE_VALUED = {"works_at", "job_title", "lives_in", "studies_at", "relationship_status", "partner",
+                 "age", "goal", "health", "uses", "prefers", "plans_to", "pet_name"}
+
+
+def single_valued(attribute: str) -> bool:
+    return attribute in SINGLE_VALUED or attribute.startswith(("favorite_", "favourite_", "current_"))
+
+
+@dataclass
+class NodeInfo:
+    entity: str
+    attribute: str
+    value: str
+    kind: str                         # "state", "event" or "turn"
+    time: datetime | None
+    session_id: str
+    cited: list[str] = field(default_factory=list)   # turns the fact came from
+    owned: list[str] = field(default_factory=list)   # turns whose text this node stores
+
+
+def _stamp(t: datetime | None) -> str:
+    return t.strftime("%Y-%m-%d") if t else "unknown date"
+
+
+class GraphMemory(Memory):
+    name = "laddermem"
+    cacheable = True
+    _no_cache = ("_init_kwargs", "client", "_index", "_index_lock", "extract_cache")
+
+    def __init__(self, client=None, tokenizer: str | None = None, chunk_tokens: int = 6000,
+                 extract_max_tokens: int = 1500, extract_cache: str | None = None):
+        self._init_kwargs = {"client": client, "tokenizer": tokenizer, "chunk_tokens": chunk_tokens,
+                             "extract_max_tokens": extract_max_tokens, "extract_cache": extract_cache}
+        # Replies cached on disk by prompt: LongMemEval histories share about 20% of their sessions.
+        self.extract_cache = extract_cache
+        self.client, self.tokenizer = client, tokenizer
+        self.chunk_tokens, self.extract_max_tokens = chunk_tokens, extract_max_tokens
+        self.turns: dict[str, Turn] = {}
+        self.sessions: dict[str, list[str]] = {}          # session id -> turn ids, in order
+        self.summaries: dict[str, str] = {}
+        self.nodes: list[FactNode] = []
+        self.info: dict[str, NodeInfo] = {}
+        self.stats = {"sessions": 0, "chunks": 0, "chunks_from_cache": 0, "parse_failures": 0, "facts": 0, "supersessions": 0,
+                      "reaffirmed": 0, "turn_nodes": 0}
+        self._index = None
+        self._index_lock = threading.Lock()
+
+    @property
+    def cache_tag(self) -> str:
+        model = getattr(self.client, "model", "none")
+        return f"{self.name}_{PROMPT_VERSION}_{re.sub(r'[^A-Za-z0-9.-]+', '-', model)}"
+
+    def load(self, path) -> bool:
+        ok = super().load(path)
+        self._index = None
+        return ok
+
+    # ---- write path -------------------------------------------------------------------
+    def write(self, turn: Turn) -> None:
+        self.turns[turn.turn_id] = turn
+        self.sessions.setdefault(turn.session_id, []).append(turn.turn_id)
+
+    def _chunks(self, turn_ids: list[str]) -> list[list[Turn]]:
+        out, cur, used = [], [], 0
+        for tid in turn_ids:
+            t = self.turns[tid]
+            n = count_tokens(t.text, self.tokenizer)
+            if cur and used + n > self.chunk_tokens:
+                out.append(cur)
+                cur, used = [], 0
+            cur.append(t)
+            used += n
+        if cur:
+            out.append(cur)
+        return out
+
+    def _extract(self) -> dict[str, SessionExtraction]:
+        jobs = [(sid, chunk) for sid, tids in self.sessions.items() for chunk in self._chunks(tids)]
+        prompts = [build_prompt(c) for _, c in jobs]
+        replies: list[str | None] = [None] * len(jobs)
+        folder = Path(self.extract_cache) / self.cache_tag if self.extract_cache else None
+        paths = [folder / f"{hashlib.sha1(pr.encode()).hexdigest()}.txt" for pr in prompts] if folder else []
+        if folder:
+            folder.mkdir(parents=True, exist_ok=True)
+            for i, path in enumerate(paths):
+                if path.exists():
+                    replies[i] = path.read_text(encoding="utf-8")
+        todo = [i for i, r in enumerate(replies) if r is None]
+        fresh = self.client.chat_many([[{"role": "user", "content": prompts[i]}] for i in todo],
+                                      max_tokens=self.extract_max_tokens)
+        for i, r in zip(todo, fresh):
+            replies[i] = r
+            if folder:
+                tmp = paths[i].with_name(f"{paths[i].name}.{os.getpid()}.{threading.get_ident()}.tmp")
+                tmp.write_text(r, encoding="utf-8")
+                tmp.replace(paths[i])
+        self.stats["chunks_from_cache"] = len(jobs) - len(todo)
+        merged: dict[str, SessionExtraction] = {}
+        for (sid, chunk), reply in zip(jobs, replies):
+            ex = parse(reply, sid, {t.turn_id for t in chunk})
+            self.stats["parse_failures"] += not ex.ok
+            m = merged.setdefault(sid, SessionExtraction(sid, [], ""))
+            m.facts.extend(ex.facts)
+            m.summary = (m.summary + " " + ex.summary).strip()
+        self.stats["sessions"], self.stats["chunks"] = len(self.sessions), len(jobs)
+        return merged
+
+    def _session_time(self, sid: str) -> datetime | None:
+        return self.turns[self.sessions[sid][0]].timestamp
+
+    def finish(self) -> None:
+        extracted = self._extract() if self.client is not None else {}
+        order = sorted(self.sessions, key=lambda s: (self._session_time(s) or datetime.min))
+        heads: dict[tuple[str, str], FactNode] = {}
+        for sid in order:
+            ex = extracted.get(sid)
+            if ex is None:
+                continue
+            self.summaries[sid] = ex.summary
+            when = self._session_time(sid)
+            turn_rank = {tid: i for i, tid in enumerate(self.sessions[sid])}
+            for f in sorted(ex.facts, key=lambda f: min((turn_rank.get(t, 1e9) for t in f.turns), default=1e9)):
+                key = (norm_entity(f.entity), norm_attribute(f.attribute))
+                old = heads.get(key) if (f.kind == "state" and single_valued(key[1])) else None
+                if old is not None and norm_value(self.info[old.node_id].value) == norm_value(f.value):
+                    self.info[old.node_id].cited.extend(t for t in f.turns if t not in self.info[old.node_id].cited)
+                    self.stats["reaffirmed"] += 1
+                    continue
+                node = FactNode(node_id=f"n{len(self.nodes)}", key=key if f.kind == "state" else
+                                (key[0], f"{key[1]}#{len(self.nodes)}"), value=f.value, valid_from=when)
+                self.nodes.append(node)
+                self.info[node.node_id] = NodeInfo(f.entity, f.attribute, f.value, f.kind, when, sid, list(f.turns))
+                self.stats["facts"] += 1
+                if old is not None:
+                    link_supersession(old, node, when)
+                    self.stats["supersessions"] += 1
+                if f.kind == "state" and single_valued(key[1]):
+                    heads[key] = node
+        self._assign_turns_and_costs()
+
+    def _assign_turns_and_costs(self) -> None:
+        owner: dict[str, str] = {}
+        for n in self.nodes:
+            for t in self.info[n.node_id].cited:
+                owner.setdefault(t, n.node_id)
+        for sid in self.sessions:
+            for tid in self.sessions[sid]:
+                if tid in owner:
+                    continue
+                t = self.turns[tid]
+                node = FactNode(node_id=f"t{tid}", key=("_turn", tid), value="", valid_from=t.timestamp)
+                self.nodes.append(node)
+                self.info[node.node_id] = NodeInfo(t.speaker, "", "", "turn", t.timestamp, sid, [tid])
+                owner[tid] = node.node_id
+                self.stats["turn_nodes"] += 1
+        for tid, nid in owner.items():
+            self.info[nid].owned.append(tid)
+        for n in self.nodes:
+            inf = self.info[n.node_id]
+            turn_tok = sum(count_tokens(f"{self.turns[t].speaker}: {self.turns[t].text}", self.tokenizer)
+                           for t in inf.owned)
+            fact_tok = count_tokens(self._triple(inf), self.tokenizer) if inf.kind != "turn" else 0
+            n.cost = {Level.VERBATIM: fact_tok + turn_tok, Level.FACT: fact_tok, Level.SUMMARY: 0, Level.REMOVED: 0}
+        self._index = None
+
+    # ---- storage and forgetting -------------------------------------------------------
+    def summary_tokens(self) -> int:
+        return sum(count_tokens(s, self.tokenizer) for s in self.summaries.values())
+
+    def stored_tokens(self) -> int:
+        return self.summary_tokens() + sum(n.tokens() for n in self.nodes)
+
+    def keep_score_heuristic(self, n: FactNode) -> float:
+        inf = self.info[n.node_id]
+        base = {"state": 1.0, "event": 0.6, "turn": 0.3}[inf.kind]
+        if not n.is_head:
+            base *= 0.25
+        return base
+
+    def forget(self, budget_tokens: int, keep_score=None) -> dict:
+        floor = self.summary_tokens()
+        stats = forget_to_budget(self.nodes, max(budget_tokens - floor, 0), keep_score or self.keep_score_heuristic)
+        stats.update(summary_tokens=floor, met_budget=self.stored_tokens() <= budget_tokens)
+        self._index = None
+        return stats
+
+    # ---- retrieval --------------------------------------------------------------------
+    @staticmethod
+    def _triple(inf: NodeInfo) -> str:
+        return f"{inf.entity} - {inf.attribute.replace('_', ' ')}: {inf.value}"
+
+    def _render(self, n: FactNode) -> str | None:
+        inf = self.info[n.node_id]
+        if n.level <= Level.SUMMARY or (inf.kind == "turn" and n.level < Level.VERBATIM):
+            return None
+        if inf.kind == "turn":
+            t = self.turns[inf.owned[0]]
+            return f"[{_stamp(inf.time)}] {t.speaker}: {t.text}"
+        text = f"[{_stamp(inf.time)}] {self._triple(inf)}"
+        if n.superseded_by is not None:
+            head = n.chain()[-1]
+            text += f" (later replaced: {self.info[head.node_id].value}, {_stamp(self.info[head.node_id].time)})"
+        if n.level == Level.VERBATIM and inf.owned:
+            text += "\n" + "\n".join(f"  {self.turns[t].speaker}: {self.turns[t].text}" for t in inf.owned)
+        return text
+
+    def _items(self) -> list[tuple[str, list[str], datetime | None, FactNode | None]]:
+        with self._index_lock:
+            if self._index is None:
+                items = []
+                for sid, s in self.summaries.items():
+                    if s:
+                        when = self._session_time(sid)
+                        items.append((f"[{_stamp(when)}] Session summary: {s}", [], when, None))
+                for n in self.nodes:
+                    text = self._render(n)
+                    if text:
+                        items.append((text, self.info[n.node_id].owned if n.level == Level.VERBATIM
+                                      else self.info[n.node_id].cited, self.info[n.node_id].time, n))
+                bm25 = _BM25([_tok(i[0]) for i in items]) if items else None
+                self._index = (items, bm25, [count_tokens(i[0], self.tokenizer) for i in items])
+            return self._index
+
+    def retrieve(self, question: Question, read_budget: int) -> list[Passage]:
+        items, bm25, sizes = self._items()
+        if not items:
+            return []
+        scores = bm25.scores(_tok(question.question))
+        by_node = {id(it[3]): i for i, it in enumerate(items) if it[3] is not None}
+        picked, total = [], 0
+        for i in sorted(range(len(items)), key=lambda i: -scores[i]):
+            if scores[i] <= 0 and picked:
+                break
+            if i in picked or total + sizes[i] > read_budget:
+                continue
+            picked.append(i)
+            total += sizes[i]
+            node = items[i][3]
+            if node is not None and node.superseded_by is not None:      # pull in the current version
+                j = by_node.get(id(node.chain()[-1]))
+                if j is not None and j not in picked and total + sizes[j] <= read_budget:
+                    picked.append(j)
+                    total += sizes[j]
+        picked.sort(key=lambda i: (items[i][2] or datetime.min, i))
+        return [Passage(text=items[i][0], source_ids=list(items[i][1]), score=float(scores[i])) for i in picked]

@@ -68,6 +68,9 @@ class RAGMemory(Memory):
             self.chunks.append(self._chunk([self._pending]))
             self._pending = turn
 
+    def finish(self) -> None:
+        self._flush()
+
     def _flush(self) -> None:
         if self._pending is not None:
             self.chunks.append(self._chunk([self._pending]))
