@@ -133,3 +133,24 @@ def test_build_cache_reused_across_budgets(tmp_path):
              cache_dir=tmp_path / "cache")
     assert CountingRAG.writes == 4 and s2["builds"]["cache"] == 1   # no new writes
     assert s2["overall"]["n"] == 2
+
+
+def test_baselines_forget_to_budget(tmp_path):
+    from laddermem.memory import RAGRandomMemory
+    p = tmp_path / "locomo.json"
+    p.write_text(json.dumps(LOCOMO))
+    ep = load_locomo(p)[0]
+    for cls in (RAGMemory, RAGRandomMemory, FullContextMemory):
+        m = cls()
+        for t in ep.turns:
+            m.write(t)
+        m.finish()
+        full = m.stored_tokens()
+        m.forget(full // 2)
+        assert m.stored_tokens() <= full // 2
+    fifo = RAGMemory()
+    for t in ep.turns:
+        fifo.write(t)
+    fifo.finish()
+    fifo.forget(fifo.stored_tokens() // 2)
+    assert all("D2:" in i for c in fifo.chunks for i in c.source_ids)     # the oldest session went first

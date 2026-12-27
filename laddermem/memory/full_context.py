@@ -40,5 +40,14 @@ class FullContextMemory(Memory):
         text = "\n".join(self._lines[i] for i in kept)
         return [Passage(text=text, source_ids=[self.turns[i].turn_id for i in kept])]
 
+    def forget(self, budget_tokens: int) -> dict:
+        """Under a storage budget keep only the newest turns (a sliding window)."""
+        used, drop = sum(self._tokens), 0
+        while used > budget_tokens and drop < len(self._tokens):
+            used -= self._tokens[drop]
+            drop += 1
+        self.turns, self._lines, self._tokens = self.turns[drop:], self._lines[drop:], self._tokens[drop:]
+        return {"moves": drop, "end_tokens": used}
+
     def stored_tokens(self) -> int:
         return sum(self._tokens)

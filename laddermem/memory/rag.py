@@ -60,10 +60,16 @@ class _BM25:
 
 
 class RAGMemory(Memory):
+    """RAG over round chunks. Under a storage budget it drops whole chunks:
+    forget_policy="fifo" drops the oldest first (the usual sliding-window baseline),
+    "random" drops a seeded random choice (a floor any forgetting policy should beat)."""
     name = "rag"
 
-    def __init__(self, embedder: str = "bm25", tokenizer: str | None = None):
-        self._init_kwargs = {"embedder": embedder, "tokenizer": tokenizer}
+    def __init__(self, embedder: str = "bm25", tokenizer: str | None = None, forget_policy: str = "fifo",
+                 seed: int = 0):
+        self._init_kwargs = {"embedder": embedder, "tokenizer": tokenizer, "forget_policy": forget_policy,
+                             "seed": seed}
+        self.forget_policy, self.seed = forget_policy, seed
         self.embedder_name, self.tokenizer = embedder, tokenizer
         self.chunks: list[Passage] = []
         self._pending: Turn | None = None
@@ -86,6 +92,23 @@ class RAGMemory(Memory):
 
     def finish(self) -> None:
         self._flush()
+
+    def forget(self, budget_tokens: int) -> dict:
+        self._flush()
+        sizes = [count_tokens(c.text, self.tokenizer) for c in self.chunks]
+        used, start = sum(sizes), len(self.chunks)
+        order = list(range(len(self.chunks)))          # chunks are in time order: oldest first
+        if self.forget_policy == "random":
+            import random
+            random.Random(self.seed).shuffle(order)
+        drop = set()
+        for i in order:
+            if used <= budget_tokens:
+                break
+            drop.add(i)
+            used -= sizes[i]
+        self.chunks = [c for i, c in enumerate(self.chunks) if i not in drop]
+        return {"moves": len(drop), "start_chunks": start, "end_tokens": used}
 
     def _flush(self) -> None:
         if self._pending is not None:

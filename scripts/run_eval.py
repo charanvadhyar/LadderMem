@@ -97,7 +97,7 @@ def main() -> None:
     # Budgets are always counted with one tokenizer, whatever model reads, so runs stay comparable.
     budget_tok = cfg.get("budget_tokenizer", rc["model"])
     kwargs = {"tokenizer": budget_tok}
-    if args.system == "rag":
+    if args.system in ("rag", "rag_random"):
         kwargs["embedder"] = cfg["rag"]["embedder"]
     if args.system == "laddermem":
         ec = cfg.get("extractor", {})
