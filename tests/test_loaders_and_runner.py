@@ -88,3 +88,48 @@ def test_runner_end_to_end(tmp_path):
         assert s["overall"]["n"] == 2
         assert s["overall"]["f1"] == 1.0
         assert (tmp_path / mem.name / "predictions.jsonl").exists()
+
+
+class CountingRAG(RAGMemory):
+    """RAG that counts writes and opts into caching, standing in for an LLM-built memory."""
+    name = "counting_rag"
+    cacheable = True
+    writes = 0
+
+    def write(self, turn):
+        CountingRAG.writes += 1
+        super().write(turn)
+
+
+def test_resume_skips_done_questions_and_drops_cut_line(tmp_path):
+    p = tmp_path / "locomo.json"
+    p.write_text(json.dumps(LOCOMO))
+    eps = load_locomo(p)
+    out = tmp_path / "run"
+    run(FullContextMemory(), eps, FakeReader(), out, read_budget=500)
+    log = out / "predictions.jsonl"
+    lines = log.read_text().splitlines()
+    log.write_text(lines[0] + "\n" + lines[1][:20])        # second answer cut off mid-write
+    reader = FakeReader()
+    s = run(FullContextMemory(), eps, reader, out, read_budget=500)
+    assert reader.calls == 1                                 # only the lost question is redone
+    assert s["overall"]["n"] == 2 and s["complete"]
+    assert len(log.read_text().splitlines()) == 2
+    reader = FakeReader()
+    s = run(FullContextMemory(), eps, reader, out, read_budget=500)
+    assert reader.calls == 0 and s["builds"]["skipped"] == 1
+    s = run(FullContextMemory(), eps, FakeReader(), out, read_budget=500, resume=False)
+    assert s["overall"]["n"] == 2
+
+
+def test_build_cache_reused_across_budgets(tmp_path):
+    p = tmp_path / "locomo.json"
+    p.write_text(json.dumps(LOCOMO))
+    eps = load_locomo(p)
+    CountingRAG.writes = 0
+    s1 = run(CountingRAG(), eps, FakeReader(), tmp_path / "b1", read_budget=500, cache_dir=tmp_path / "cache")
+    assert CountingRAG.writes == 4 and s1["builds"]["built"] == 1
+    s2 = run(CountingRAG(), eps, FakeReader(), tmp_path / "b05", budget_frac=0.5, read_budget=500,
+             cache_dir=tmp_path / "cache")
+    assert CountingRAG.writes == 4 and s2["builds"]["cache"] == 1   # no new writes
+    assert s2["overall"]["n"] == 2

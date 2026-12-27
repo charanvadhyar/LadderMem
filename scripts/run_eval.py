@@ -31,7 +31,11 @@ def main() -> None:
     ap.add_argument("--base-url", default=None)
     ap.add_argument("--model", default=None)
     ap.add_argument("--judge", action="store_true")
-    ap.add_argument("--out", default=None)
+    ap.add_argument("--out", default=None, help="results folder; on Colab point it at Google Drive")
+    ap.add_argument("--cache-dir", default=None, help="where built memories are cached (Drive on Colab)")
+    ap.add_argument("--fresh", action="store_true", help="ignore earlier answers in --out and start over")
+    ap.add_argument("--plain-api", action="store_true",
+                    help="send no Qwen/vLLM-specific options (for hosted OpenAI-compatible APIs)")
     args = ap.parse_args()
 
     cfg = yaml.safe_load(Path(args.config).read_text())
@@ -43,12 +47,13 @@ def main() -> None:
         episodes = episodes[: args.limit]
 
     rc = cfg["reader"]
+    extra = {} if args.plain_api else None
     reader = ChatClient(base_url=args.base_url or rc["base_url"], model=args.model or rc["model"],
-                        temperature=rc["temperature"], max_tokens=rc["max_tokens"])
+                        temperature=rc["temperature"], max_tokens=rc["max_tokens"], extra_body=extra)
     judge = None
     if args.judge or cfg["judge"]["enabled"]:
         jc = cfg["judge"]
-        judge = ChatClient(base_url=jc["base_url"], model=jc["model"], max_tokens=4)
+        judge = ChatClient(base_url=jc["base_url"], model=jc["model"], max_tokens=4, extra_body=extra)
 
     read_budget = args.read_budget or cfg["memory"]["read_budget_tokens"]
     if args.system == "full_context":
@@ -60,7 +65,8 @@ def main() -> None:
 
     out = args.out or Path(cfg["output_dir"]) / args.benchmark / f"{args.system}_b{args.budget}"
     summary = run(memory, episodes, reader, out, budget_frac=args.budget, read_budget=read_budget,
-                  judge_client=judge, tokenizer=args.model or rc["model"])
+                  judge_client=judge, tokenizer=args.model or rc["model"], resume=not args.fresh,
+                  cache_dir=args.cache_dir or cfg.get("cache_dir"))
     print(json.dumps(summary, indent=2))
 
 

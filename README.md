@@ -14,6 +14,7 @@ This repository holds the method and the evaluation harness used to compare it w
 | Memory interface | Working |
 | Full-context and naive RAG baselines | Working |
 | Metrics (F1, BLEU-1, stale rates) | Working |
+| Resume after a dropped session; cache of built memories | Working, with tests |
 | Chain-safe demotion rule | Working, with tests |
 | LLM client for a vLLM server | Working |
 | Judge | Prompt drafted; needs validation against hand labels |
@@ -31,7 +32,7 @@ laddermem/
   tokens.py    token counting
 configs/       default.yaml
 scripts/       download_data.sh, run_eval.py
-notebooks/     colab_quickstart.ipynb
+notebooks/     colab_pilot.ipynb (pilot + unit projection, resumable on Drive)
 tests/
 ```
 
@@ -51,6 +52,21 @@ python scripts/run_eval.py --benchmark locomo --system rag --limit 2 \
 ```
 
 Results go to `results/<benchmark>/<system>/` as one JSONL line per question plus a `summary.json`.
+
+## Running on Colab
+
+Open `notebooks/colab_pilot.ipynb` on an L4 runtime. It writes results and caches to Google Drive,
+runs the pilot, measures tokens per second from vLLM and projects the Colab units for the whole plan.
+
+Runs are built to survive a session ending without warning:
+
+- each answer is appended to `predictions.jsonl` and flushed to disk at once;
+- running the same command again skips every question already answered (`--fresh` starts over);
+- systems with an LLM write phase set `cacheable = True`; their built memory is saved per episode
+  under `--cache-dir` before forgetting, so restarts and every storage budget reuse one build.
+
+For a hosted OpenAI-compatible API instead of vLLM, set `OPENAI_API_KEY` and pass `--base-url`,
+the provider's `--model` name and `--plain-api` (drops the vLLM-only options).
 
 ## Memory interface
 

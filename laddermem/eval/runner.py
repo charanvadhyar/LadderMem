@@ -2,11 +2,19 @@
 
 For each episode: reset memory, write every turn in order, forget to the storage budget, then
 answer each question from retrieved context with the shared reader prompt.
+
+Built for sessions that die without warning (Colab):
+- every answer is appended to predictions.jsonl and flushed to disk as soon as it exists;
+- on restart (resume=True, the default) questions already in that file are skipped, and an episode
+  whose questions are all done is not rebuilt at all;
+- for systems with an expensive write phase (cacheable=True), the built memory is saved per episode
+  under cache_dir before forgetting, so restarts and other budgets reuse it with no LLM calls.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -52,25 +60,58 @@ def score(q: Question, pred: str, judge_client: ChatClient | None) -> dict:
     return out
 
 
+def load_done(log_path: Path) -> list[dict]:
+    """Rows already written by an earlier session. A last line cut off mid-write is dropped."""
+    rows = []
+    if log_path.exists():
+        for line in log_path.read_text(encoding="utf-8").splitlines():
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+    return rows
+
+
+def _build(memory: Memory, ep: Episode, cache_dir: Path | None) -> str:
+    """Write the episode into memory, from the cache when possible. Returns 'cache' or 'built'."""
+    memory.reset()
+    cache = cache_dir / memory.name / f"{ep.episode_id}.pkl" if (cache_dir and memory.cacheable) else None
+    if cache is not None and memory.load(cache):
+        return "cache"
+    for turn in ep.turns:
+        memory.write(turn)
+    if cache is not None:
+        memory.save(cache)
+    return "built"
+
+
 def run(memory: Memory, episodes: list[Episode], reader: ChatClient, out_dir: str | Path,
         budget_frac: float = 1.0, read_budget: int = 2000, judge_client: ChatClient | None = None,
-        tokenizer: str | None = None) -> dict:
+        tokenizer: str | None = None, resume: bool = True, cache_dir: str | Path | None = None) -> dict:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = Path(cache_dir) if cache_dir else None
     log_path = out_dir / "predictions.jsonl"
-    rows = []
-    t0 = time.time()
+    rows = load_done(log_path) if resume else []
+    done = {(r["episode"], r["question_id"]) for r in rows}
+    # rewrite the file from the clean rows, so a cut-off last line never sits in the middle
     with log_path.open("w", encoding="utf-8") as log:
+        for r in rows:
+            log.write(json.dumps(r, default=str) + "\n")
+    t0 = time.time()
+    builds = {"cache": 0, "built": 0, "skipped": 0}
+    with log_path.open("a", encoding="utf-8") as log:
         for ep in tqdm(episodes, desc=memory.name):
-            memory.reset()
-            for turn in ep.turns:
-                memory.write(turn)
+            todo = [q for q in ep.questions if (ep.episode_id, q.question_id) not in done]
+            if not todo:
+                builds["skipped"] += 1
+                continue
+            builds[_build(memory, ep, cache_dir)] += 1
             full_tokens = memory.stored_tokens()
-            budget = int(full_tokens * budget_frac)
             if budget_frac < 1.0:
-                memory.forget(budget)
+                memory.forget(int(full_tokens * budget_frac))
             stored = memory.stored_tokens()
-            for q in ep.questions:
+            for q in todo:
                 passages = memory.retrieve(q, read_budget)
                 pred, context = answer(reader, q, passages)
                 row = {"episode": ep.episode_id, "question_id": q.question_id, "qtype": q.qtype,
@@ -81,9 +122,14 @@ def run(memory: Memory, episodes: list[Episode], reader: ChatClient, out_dir: st
                        "evidence": q.evidence, **score(q, pred, judge_client)}
                 rows.append(row)
                 log.write(json.dumps(row, default=str) + "\n")
+                log.flush()
+                os.fsync(log.fileno())
     summary = summarize(rows)
     summary.update(system=memory.name, budget_frac=budget_frac, read_budget=read_budget,
-                   episodes=len(episodes), seconds=round(time.time() - t0, 1), reader_usage=reader.usage())
+                   episodes=len(episodes), complete=len(rows) == sum(len(e.questions) for e in episodes),
+                   builds=builds, seconds_this_session=round(time.time() - t0, 1),
+                   reader_usage_this_session=reader.usage(),
+                   judge_usage_this_session=judge_client.usage() if judge_client else None)
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2))
     return summary
 

@@ -21,3 +21,4 @@ venv/
 
 # Secrets
 .env
+/cache/

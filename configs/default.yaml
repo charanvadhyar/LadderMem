@@ -25,3 +25,4 @@ data:
   longmemeval_oracle: data/longmemeval/longmemeval_oracle.json
 
 output_dir: results
+cache_dir: cache                       # built memories per system and episode, reused across budgets
