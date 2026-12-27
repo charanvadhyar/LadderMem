@@ -68,7 +68,7 @@ def _stamp(t: datetime | None) -> str:
 class GraphMemory(Memory):
     name = "laddermem"
     cacheable = True
-    _no_cache = ("_init_kwargs", "client", "_index", "_index_lock", "extract_cache")
+    _no_cache = ("_init_kwargs", "client", "_index", "_index_lock", "extract_cache", "_by_id")
 
     def __init__(self, client=None, tokenizer: str | None = None, chunk_tokens: int = 6000,
                  extract_max_tokens: int = 1500, extract_cache: str | None = None):
@@ -82,6 +82,8 @@ class GraphMemory(Memory):
         self.sessions: dict[str, list[str]] = {}          # session id -> turn ids, in order
         self.summaries: dict[str, str] = {}
         self.nodes: list[FactNode] = []
+        self.owner: dict[str, str] = {}
+        self.next_turn: dict[str, str] = {}
         self.info: dict[str, NodeInfo] = {}
         self.stats = {"sessions": 0, "chunks": 0, "chunks_from_cache": 0, "parse_failures": 0, "facts": 0, "supersessions": 0,
                       "reaffirmed": 0, "turn_nodes": 0}
@@ -193,25 +195,54 @@ class GraphMemory(Memory):
         for n in self.nodes:
             for t in self.info[n.node_id].cited:
                 owner.setdefault(t, n.node_id)
+        # Turns no fact cites become turn nodes, paired as a turn and the reply to it (as RAG
+        # chunks are), so a question and its answer stay together.
         for sid in self.sessions:
-            for tid in self.sessions[sid]:
-                if tid in owner:
+            tids = self.sessions[sid]
+            i = 0
+            while i < len(tids):
+                if tids[i] in owner:
+                    i += 1
                     continue
-                t = self.turns[tid]
-                node = FactNode(node_id=f"t{tid}", key=("_turn", tid), value="", valid_from=t.timestamp)
+                group = [tids[i]]
+                nxt = tids[i + 1] if i + 1 < len(tids) else None
+                if nxt and nxt not in owner and self.turns[nxt].speaker != self.turns[tids[i]].speaker:
+                    group.append(nxt)
+                t = self.turns[group[0]]
+                node = FactNode(node_id=f"t{group[0]}", key=("_turn", group[0]), value="", valid_from=t.timestamp)
                 self.nodes.append(node)
-                self.info[node.node_id] = NodeInfo(t.speaker, "", "", "turn", t.timestamp, sid, [tid])
-                owner[tid] = node.node_id
+                self.info[node.node_id] = NodeInfo(t.speaker, "", "", "turn", t.timestamp, sid, list(group))
+                for g in group:
+                    owner[g] = node.node_id
                 self.stats["turn_nodes"] += 1
+                i += len(group)
         for tid, nid in owner.items():
             self.info[nid].owned.append(tid)
+        self.owner = owner
+        self.next_turn = {a: b for tids in self.sessions.values() for a, b in zip(tids, tids[1:])}
         for n in self.nodes:
             inf = self.info[n.node_id]
+            inf.owned.sort(key=lambda t: self.sessions[inf.session_id].index(t)
+                           if t in self.sessions[inf.session_id] else 0)
             turn_tok = sum(count_tokens(f"{self.turns[t].speaker}: {self.turns[t].text}", self.tokenizer)
                            for t in inf.owned)
             fact_tok = count_tokens(self._triple(inf), self.tokenizer) if inf.kind != "turn" else 0
             n.cost = {Level.VERBATIM: fact_tok + turn_tok, Level.FACT: fact_tok, Level.SUMMARY: 0, Level.REMOVED: 0}
         self._index = None
+
+    def _context_turn(self, n: FactNode) -> str | None:
+        """The reply right after a fact's last turn, shown with the fact when it is still stored verbatim."""
+        inf = self.info[n.node_id]
+        if not inf.owned:
+            return None
+        nxt = self.next_turn.get(inf.owned[-1])
+        if nxt is None or nxt in inf.owned or self.turns[nxt].speaker == self.turns[inf.owned[-1]].speaker:
+            return None
+        by_id = getattr(self, "_by_id", None)
+        if by_id is None or len(by_id) != len(self.nodes):
+            by_id = self._by_id = {m.node_id: m for m in self.nodes}
+        holder = by_id.get(self.owner.get(nxt))
+        return nxt if holder is not None and holder.level == Level.VERBATIM else None
 
     # ---- storage and forgetting -------------------------------------------------------
     def summary_tokens(self) -> int:
@@ -245,14 +276,15 @@ class GraphMemory(Memory):
         if n.level <= Level.SUMMARY or (inf.kind == "turn" and n.level < Level.VERBATIM):
             return None
         if inf.kind == "turn":
-            t = self.turns[inf.owned[0]]
-            return f"[{_stamp(inf.time)}] {t.speaker}: {t.text}"
+            return f"[{_stamp(inf.time)}] " + " ".join(f"{self.turns[t].speaker}: {self.turns[t].text}"
+                                                       for t in inf.owned)
         text = f"[{_stamp(inf.time)}] {self._triple(inf)}"
         if n.superseded_by is not None:
             head = n.chain()[-1]
             text += f" (later replaced: {self.info[head.node_id].value}, {_stamp(self.info[head.node_id].time)})"
         if n.level == Level.VERBATIM and inf.owned:
-            text += "\n" + "\n".join(f"  {self.turns[t].speaker}: {self.turns[t].text}" for t in inf.owned)
+            shown = inf.owned + [c for c in [self._context_turn(n)] if c]
+            text += "\n" + "\n".join(f"  {self.turns[t].speaker}: {self.turns[t].text}" for t in shown)
         return text
 
     def _items(self) -> list[tuple[str, list[str], datetime | None, FactNode | None]]:
@@ -266,8 +298,10 @@ class GraphMemory(Memory):
                 for n in self.nodes:
                     text = self._render(n)
                     if text:
-                        items.append((text, self.info[n.node_id].owned if n.level == Level.VERBATIM
-                                      else self.info[n.node_id].cited, self.info[n.node_id].time, n))
+                        inf = self.info[n.node_id]
+                        ids = (inf.owned + [c for c in [self._context_turn(n)] if c and inf.kind != "turn"]
+                               if n.level == Level.VERBATIM else inf.cited)
+                        items.append((text, ids, inf.time, n))
                 bm25 = _BM25([_tok(i[0]) for i in items]) if items else None
                 self._index = (items, bm25, [count_tokens(i[0], self.tokenizer) for i in items])
             return self._index

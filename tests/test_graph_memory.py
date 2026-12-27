@@ -68,7 +68,7 @@ def test_supersession_and_retrieval_show_current_value():
     assert old.superseded_by is new and old.key == ("asha", "works_at")     # synonym normalised
     text = "\n".join(p.text for p in mem.retrieve(ep.questions[0], 2000))
     assert "Zoho" in text and "later replaced: Zoho" in text
-    assert mem.stats["turn_nodes"] == 2                                       # Ravi's two turns
+    assert mem.stats["turn_nodes"] == 2                                       # Ravi's two turns, each after an owned turn
 
 
 def test_forgetting_respects_chain_safe_rule_and_budget():
@@ -127,3 +127,13 @@ def test_fact_date_is_parsed_and_shown():
     from laddermem.memory.graph_memory import NodeInfo
     assert GraphMemory._triple(NodeInfo("Caroline", "attended", "LGBTQ support group", "event", None, "S1",
                                         when="7 May 2023")).endswith("(on 7 May 2023)")
+
+
+def test_fact_shows_the_reply_while_it_is_stored():
+    mem, ep = _built()
+    infosys = next(n for n in mem.nodes if mem.info[n.node_id].value == "Infosys")
+    assert "Ravi: Nice, how is it?" in mem._render(infosys)
+    reply = next(n for n in mem.nodes if mem.info[n.node_id].owned == ["D1:2"])
+    from laddermem.graph.chain import Level
+    reply.level = Level.REMOVED                     # once the reply is forgotten, it is not shown
+    assert "Ravi" not in mem._render(infosys)

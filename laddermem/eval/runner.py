@@ -38,7 +38,8 @@ READER_PROMPT = """Below are excerpts from past conversations, with dates.
 
 {context}
 
-Answer the question using only the excerpts. Give a short answer (a few words or one sentence).
+Answer the question using only the excerpts. Reply with the answer only, in a few words: no
+explanation, no working.
 The date in brackets is when that excerpt was said. Work out relative times from it: "yesterday"
 said on 8 May 2023 means 7 May 2023, "last year" said in 2023 means 2022. Write dates like
 "7 May 2023".

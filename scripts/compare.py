@@ -9,9 +9,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections import defaultdict
 from pathlib import Path
 from statistics import mean
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from laddermem.eval.metrics import says_unanswerable
 
 
 def load(path: Path) -> dict:
@@ -55,6 +59,12 @@ def main() -> None:
         rec.append(mean(len(set(runs[s][k]["evidence"]) & set(runs[s][k]["retrieved_ids"])) /
                         len(runs[s][k]["evidence"]) for k in ks) if ks else float("nan"))
     print(f"{'evidence recall':26s} {'':4s} " + " ".join(f"{v:12.3f}" for v in rec))
+    ans = [k for k in shared if not runs[args.systems[0]][k]["unanswerable"]]
+    if ans:
+        f1a = [mean(runs[s][k].get(args.metric, 0.0) for k in ans) for s in args.systems]
+        abst = [mean(float(says_unanswerable(runs[s][k]["pred"])) for k in ans) for s in args.systems]
+        print(f"{'answerable only':26s} {len(ans):4d} " + " ".join(f"{v:12.3f}" for v in f1a))
+        print(f"{'says not mentioned (ans.)':26s} {'':4s} " + " ".join(f"{v:12.3f}" for v in abst))
 
     if args.show:
         print(f"\nExamples, {args.show}:")
