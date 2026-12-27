@@ -53,12 +53,20 @@ class ChatClient:
                 time.sleep(2 ** attempt)
         return ""
 
-    def chat_many(self, batch: list[list[dict]], max_tokens: int | None = None) -> list[str]:
-        """Send several conversations at once; results come back in input order."""
+    def chat_many(self, batch: list[list[dict]], max_tokens: int | None = None, on_result=None) -> list[str]:
+        """Send several conversations at once; results come back in input order.
+        on_result(i, reply), if given, is called as each reply arrives (e.g. to save it at once)."""
         if not batch:
             return []
+
+        def one(i):
+            r = self.chat(batch[i], max_tokens=max_tokens)
+            if on_result is not None:
+                on_result(i, r)
+            return r
+
         with ThreadPoolExecutor(max_workers=min(self.max_concurrent, len(batch))) as pool:
-            return list(pool.map(lambda m: self.chat(m, max_tokens=max_tokens), batch))
+            return list(pool.map(one, range(len(batch))))
 
     # Locks cannot be pickled; a client is rebuilt from its settings when a cached memory loads.
     def __getstate__(self):

@@ -18,7 +18,7 @@ class FakeExtractor:
     def __init__(self):
         self.calls = 0
 
-    def chat_many(self, batch, max_tokens=None):
+    def chat_many(self, batch, max_tokens=None, on_result=None):
         out = []
         for msgs in batch:
             self.calls += 1
@@ -105,3 +105,16 @@ def test_extraction_replies_cached_by_prompt(tmp_path):
         mem.finish()
     assert ext.calls == 2 and mem.stats["chunks_from_cache"] == 2     # second build sent nothing
     assert mem.stats["supersessions"] == 1
+
+
+def test_compare_script_on_shared_questions(tmp_path, capsys):
+    import subprocess, sys
+    p = tmp_path / "l.json"
+    p.write_text(json.dumps(LOCOMO))
+    eps = load_locomo(p)
+    from laddermem.memory import RAGMemory
+    run(RAGMemory(), eps, FakeReader(), tmp_path / "res" / "rag")
+    run(GraphMemory(client=FakeExtractor()), eps, FakeReader(), tmp_path / "res" / "laddermem")
+    out = subprocess.run([sys.executable, "scripts/compare.py", str(tmp_path / "res"), "--systems", "rag",
+                          "laddermem", "--show", "single-hop"], capture_output=True, text=True, check=True).stdout
+    assert "2 questions answered by all" in out and "gold: Zoho" in out

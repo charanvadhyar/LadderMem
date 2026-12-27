@@ -128,14 +128,20 @@ class GraphMemory(Memory):
                 if path.exists():
                     replies[i] = path.read_text(encoding="utf-8")
         todo = [i for i, r in enumerate(replies) if r is None]
-        fresh = self.client.chat_many([[{"role": "user", "content": prompts[i]}] for i in todo],
-                                      max_tokens=self.extract_max_tokens)
-        for i, r in zip(todo, fresh):
+
+        def keep(j: int, r: str) -> None:          # save each reply as soon as it arrives
+            i = todo[j]
             replies[i] = r
             if folder:
                 tmp = paths[i].with_name(f"{paths[i].name}.{os.getpid()}.{threading.get_ident()}.tmp")
                 tmp.write_text(r, encoding="utf-8")
                 tmp.replace(paths[i])
+
+        fresh = self.client.chat_many([[{"role": "user", "content": prompts[i]}] for i in todo],
+                                      max_tokens=self.extract_max_tokens, on_result=keep)
+        for j, r in enumerate(fresh):
+            if replies[todo[j]] is None:
+                keep(j, r)
         self.stats["chunks_from_cache"] = len(jobs) - len(todo)
         merged: dict[str, SessionExtraction] = {}
         for (sid, chunk), reply in zip(jobs, replies):
