@@ -53,6 +53,11 @@ class Memory(ABC):
         """Folder name for cached builds; include anything that changes the build (model, prompt)."""
         return self.name
 
+    @property
+    def build_tag(self) -> str:
+        """Folder name for cached built memories; defaults to cache_tag."""
+        return self.cache_tag
+
     def fresh(self) -> "Memory":
         """A new, empty instance with the same settings, for processing episodes in parallel."""
         return type(self)(**getattr(self, "_init_kwargs", {}))

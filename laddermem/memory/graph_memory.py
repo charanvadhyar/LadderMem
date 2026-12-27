@@ -44,6 +44,11 @@ SINGLE_VALUED = {"works_at", "job_title", "lives_in", "studies_at", "relationshi
                  "age", "goal", "health", "uses", "prefers", "plans_to", "pet_name"}
 
 
+# Bump when the way a graph is built from extraction replies changes, so cached graphs are rebuilt
+# (the replies themselves stay cached under PROMPT_VERSION and are reused).
+BUILD_VERSION = "b2"
+
+
 def single_valued(attribute: str) -> bool:
     return attribute in SINGLE_VALUED or attribute.startswith(("favorite_", "favourite_", "current_"))
 
@@ -94,6 +99,10 @@ class GraphMemory(Memory):
     def cache_tag(self) -> str:
         model = getattr(self.client, "model", "none")
         return f"{self.name}_{PROMPT_VERSION}_{re.sub(r'[^A-Za-z0-9.-]+', '-', model)}"
+
+    @property
+    def build_tag(self) -> str:
+        return f"{self.cache_tag}_{BUILD_VERSION}"
 
     def load(self, path) -> bool:
         ok = super().load(path)

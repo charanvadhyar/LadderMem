@@ -84,7 +84,7 @@ def load_done(log_path: Path) -> list[dict]:
 def _build(memory: Memory, ep: Episode, cache_dir: Path | None) -> str:
     """Write the episode into memory, from the cache when possible. Returns 'cache' or 'built'."""
     memory.reset()
-    cache = cache_dir / memory.cache_tag / f"{ep.episode_id}.pkl" if (cache_dir and memory.cacheable) else None
+    cache = cache_dir / memory.build_tag / f"{ep.episode_id}.pkl" if (cache_dir and memory.cacheable) else None
     if cache is not None and memory.load(cache):
         return "cache"
     for turn in ep.turns:
