@@ -1,0 +1,90 @@
+"""Loader and runner tests on tiny synthetic files in the real formats, so they run offline."""
+
+import json
+
+from laddermem.data import load_locomo, load_longmemeval
+from laddermem.eval.runner import run
+from laddermem.memory import FullContextMemory, RAGMemory
+
+LOCOMO = [{
+    "sample_id": "conv-x",
+    "conversation": {
+        "speaker_a": "Asha", "speaker_b": "Ravi",
+        "session_1_date_time": "1:56 pm on 8 May, 2023",
+        "session_1": [
+            {"speaker": "Asha", "dia_id": "D1:1", "text": "I work at Infosys in Chennai."},
+            {"speaker": "Ravi", "dia_id": "D1:2", "text": "Nice, how is it?"},
+        ],
+        "session_2_date_time": "10:00 am on 2 August, 2023",
+        "session_2": [
+            {"speaker": "Asha", "dia_id": "D2:1", "text": "I just joined Zoho!",
+             "blip_caption": "a photo of an office"},
+            {"speaker": "Ravi", "dia_id": "D2:2", "text": "Congratulations!"},
+        ],
+    },
+    "qa": [
+        {"question": "Where does Asha work now?", "answer": "Zoho", "evidence": ["D2:1"], "category": 4},
+        {"question": "What is Asha's pet called?", "evidence": [], "category": 5, "adversarial_answer": "Max"},
+    ],
+    "observation": {}, "session_summary": {}, "event_summary": {},
+}]
+
+LME = [{
+    "question_id": "q1", "question_type": "knowledge-update", "question": "Where do I work?",
+    "answer": "Zoho", "question_date": "2023/09/01 (Fri) 10:00",
+    "haystack_session_ids": ["s2", "s1"],
+    "haystack_dates": ["2023/08/02 (Wed) 10:00", "2023/03/01 (Wed) 09:00"],
+    "haystack_sessions": [
+        [{"role": "user", "content": "I just joined Zoho.", "has_answer": True},
+         {"role": "assistant", "content": "Congratulations!"}],
+        [{"role": "user", "content": "I work at Infosys."}, {"role": "assistant", "content": "Great."}],
+    ],
+    "answer_session_ids": ["s2"],
+}]
+
+
+class FakeReader:
+    """Answers with the last company named in the context, to exercise the loop without a GPU."""
+    def __init__(self):
+        self.calls = 0
+
+    def chat(self, messages, max_tokens=None):
+        self.calls += 1
+        text = messages[-1]["content"]
+        if "pet" in text:
+            return "Not mentioned"
+        return "Zoho" if "Zoho" in text else "Infosys"
+
+    def usage(self):
+        return {"calls": self.calls}
+
+
+def test_locomo_loader(tmp_path):
+    p = tmp_path / "locomo.json"
+    p.write_text(json.dumps(LOCOMO))
+    ep = load_locomo(p)[0]
+    assert [t.turn_id for t in ep.turns] == ["D1:1", "D1:2", "D2:1", "D2:2"]
+    assert ep.turns[0].timestamp.year == 2023 and ep.turns[2].timestamp.month == 8
+    assert "shares an image" in ep.turns[2].text
+    assert ep.questions[0].qtype == "single-hop" and ep.questions[1].unanswerable
+    assert len(load_locomo(p, include_adversarial=False)[0].questions) == 1
+
+
+def test_longmemeval_loader_sorts_sessions(tmp_path):
+    p = tmp_path / "lme.json"
+    p.write_text(json.dumps(LME))
+    ep = load_longmemeval(p)[0]
+    assert ep.turns[0].session_id == "s1"            # March session first
+    assert ep.questions[0].evidence == ["s2:0"]
+    assert ep.questions[0].asked_at.month == 9
+
+
+def test_runner_end_to_end(tmp_path):
+    p = tmp_path / "locomo.json"
+    p.write_text(json.dumps(LOCOMO))
+    eps = load_locomo(p)
+    for mem in (FullContextMemory(), RAGMemory()):
+        s = run(mem, eps, FakeReader(), tmp_path / mem.name, read_budget=500)
+        assert s["overall"]["n"] == 2
+        assert s["overall"]["f1"] == 1.0
+        assert (tmp_path / mem.name / "predictions.jsonl").exists()

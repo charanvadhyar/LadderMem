@@ -1,0 +1,27 @@
+# Default experiment settings. Command-line flags in scripts/run_eval.py override these.
+
+reader:
+  base_url: http://localhost:8000/v1   # vLLM OpenAI-compatible server
+  model: Qwen/Qwen3-8B
+  temperature: 0.0
+  max_tokens: 128
+
+judge:
+  base_url: http://localhost:8001/v1
+  model: Qwen/Qwen3-32B-AWQ
+  enabled: false                      # token F1 needs no judge; enable for headline runs
+
+memory:
+  read_budget_tokens: 2000            # retrieved context passed to the reader, same for every system
+  budgets: [1.0, 0.5, 0.25, 0.10, 0.05]   # storage budget as a fraction of each history's tokens
+
+rag:
+  chunk: round                        # one user turn plus the reply
+  embedder: bm25                      # bm25 (no GPU) or a sentence-transformers model name
+
+data:
+  locomo: data/locomo/locomo10.json
+  longmemeval_s: data/longmemeval/longmemeval_s_cleaned.json
+  longmemeval_oracle: data/longmemeval/longmemeval_oracle.json
+
+output_dir: results
