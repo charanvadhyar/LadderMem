@@ -30,7 +30,7 @@ from tqdm import tqdm
 from ..data.schema import Episode, Question
 from ..llm.client import ChatClient
 from ..memory.base import Memory, Passage
-from ..tokens import count_tokens
+from ..tokens import count_tokens, say_date
 from . import metrics
 from .judge import judge as judge_answer
 
@@ -39,6 +39,9 @@ READER_PROMPT = """Below are excerpts from past conversations, with dates.
 {context}
 
 Answer the question using only the excerpts. Give a short answer (a few words or one sentence).
+The date in brackets is when that excerpt was said. Work out relative times from it: "yesterday"
+said on 8 May 2023 means 7 May 2023, "last year" said in 2023 means 2022. Write dates like
+"7 May 2023".
 If the excerpts do not contain the answer, reply "Not mentioned".
 {when}Question: {question}
 Answer:"""
@@ -46,7 +49,7 @@ Answer:"""
 
 def answer(reader: ChatClient, q: Question, passages: list[Passage]) -> tuple[str, str]:
     context = "\n\n".join(p.text for p in passages) or "(no excerpts)"
-    when = f"Today's date: {q.asked_at:%Y-%m-%d}.\n" if q.asked_at else ""
+    when = f"Today's date: {say_date(q.asked_at)}.\n" if q.asked_at else ""
     pred = reader.chat([{"role": "user", "content": READER_PROMPT.format(context=context, when=when,
                                                                          question=q.question)}])
     return pred, context

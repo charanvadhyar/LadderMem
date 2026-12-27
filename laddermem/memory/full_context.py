@@ -7,7 +7,7 @@ reported as truncated full-context.
 from __future__ import annotations
 
 from ..data.schema import Question, Turn
-from ..tokens import count_tokens
+from ..tokens import count_tokens, say_date
 from .base import Memory, Passage
 
 
@@ -23,8 +23,7 @@ class FullContextMemory(Memory):
         self.truncated = False
 
     def write(self, turn: Turn) -> None:
-        stamp = turn.timestamp.strftime("%Y-%m-%d %H:%M") if turn.timestamp else ""
-        line = f"[{stamp}] {turn.speaker}: {turn.text}"
+        line = f"[{say_date(turn.timestamp)}] {turn.speaker}: {turn.text}"
         self.turns.append(turn)
         self._lines.append(line)
         self._tokens.append(count_tokens(line, self.tokenizer))

@@ -92,7 +92,7 @@ def test_runner_caches_graph_build_across_budgets(tmp_path):
              cache_dir=tmp_path / "c", concurrency=4)
     assert ext.calls == calls and s2["builds"]["cache"] == 1
     assert s1["overall"]["f1"] == 1.0 and s2["overall"]["n"] == 2
-    assert list((tmp_path / "c").iterdir())[0].name.startswith("laddermem_x1_fake-extractor")
+    assert list((tmp_path / "c").iterdir())[0].name.startswith("laddermem_x2_fake-extractor")
 
 
 def test_extraction_replies_cached_by_prompt(tmp_path):
@@ -118,3 +118,12 @@ def test_compare_script_on_shared_questions(tmp_path, capsys):
     out = subprocess.run([sys.executable, "scripts/compare.py", str(tmp_path / "res"), "--systems", "rag",
                           "laddermem", "--show", "single-hop"], capture_output=True, text=True, check=True).stdout
     assert "2 questions answered by all" in out and "gold: Zoho" in out
+
+
+def test_fact_date_is_parsed_and_shown():
+    ex = parse('{"facts":[{"entity":"Caroline","attribute":"attended","value":"LGBTQ support group",'
+               '"when":"7 May 2023","kind":"event","turns":["D1:1"]}],"summary":""}', "S1", {"D1:1"})
+    assert ex.facts[0].when == "7 May 2023"
+    from laddermem.memory.graph_memory import NodeInfo
+    assert GraphMemory._triple(NodeInfo("Caroline", "attended", "LGBTQ support group", "event", None, "S1",
+                                        when="7 May 2023")).endswith("(on 7 May 2023)")

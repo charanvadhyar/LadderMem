@@ -27,3 +27,8 @@ def count_tokens(text: str, model: str | None = None) -> int:
         if tok is not None:
             return len(tok.encode(text, add_special_tokens=False))
     return int(len(text.split()) * 1.3) + 1
+
+
+def say_date(t) -> str:
+    """Dates as the benchmarks write answers, e.g. "8 May 2023", so readers copy that form."""
+    return f"{t.day} {t:%B %Y}" if t else "unknown date"

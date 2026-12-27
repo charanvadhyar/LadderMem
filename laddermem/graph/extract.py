@@ -18,8 +18,9 @@ import re
 from dataclasses import dataclass, field
 
 from ..data.schema import Turn
+from ..tokens import say_date
 
-PROMPT_VERSION = "x1"   # bump when the prompt changes, so cached builds are not mixed
+PROMPT_VERSION = "x2"   # bump when the prompt changes, so cached builds are not mixed
 
 EXTRACT_PROMPT = """You are building a long-term memory from one conversation session.
 
@@ -33,8 +34,10 @@ Extract every fact a person might later ask about. Rules:
 - entity: the person or thing the fact is about, by name ("{first}", not "I" or "she"). For the
   human user of an assistant use "user".
 - attribute: a short snake_case name. Reuse these when they fit: {vocab}.
-- value: a few words, specific (names, numbers, places). Turn relative dates ("yesterday",
-  "next month") into absolute ones using the session date.
+- value: a few words, specific (names, numbers, places, durations).
+- when: the date the fact happened or started, as "7 May 2023", "May 2023" or "2022", worked out
+  from the session date for relative times: "yesterday" in a session on 8 May 2023 is
+  "7 May 2023", "last year" is "2022", "four years ago" is "2019". Use "" if no time is given.
 - kind: "state" if it can change later (job, home, relationship, plan, preference, possession),
   "event" if it is something that happened or will happen at a time.
 - turns: the ids of the turns it comes from.
@@ -43,7 +46,7 @@ Skip greetings, small talk and anything not about a person, their life or their 
 Then write a 2-3 sentence summary of the session.
 
 Reply with JSON only, in this form:
-{{"facts": [{{"entity": "...", "attribute": "...", "value": "...", "kind": "state", "turns": ["..."]}}],
+{{"facts": [{{"entity": "...", "attribute": "...", "value": "...", "when": "...", "kind": "state", "turns": ["..."]}}],
  "summary": "..."}}"""
 
 VOCAB = ("works_at, job_title, lives_in, moved_to, studies_at, relationship_status, partner, "
@@ -66,6 +69,7 @@ class RawFact:
     value: str
     kind: str = "state"
     turns: list[str] = field(default_factory=list)
+    when: str = ""
 
 
 @dataclass
@@ -91,7 +95,7 @@ def norm_value(s: str) -> str:
 
 def build_prompt(turns: list[Turn]) -> str:
     t0 = turns[0]
-    date = t0.timestamp.strftime("%Y-%m-%d (%A)") if t0.timestamp else "unknown"
+    date = f"{say_date(t0.timestamp)} ({t0.timestamp:%A})" if t0.timestamp else "unknown"
     speakers = sorted({t.speaker for t in turns})
     first = next((s for s in speakers if s not in ("user", "assistant")), speakers[0])
     lines = "\n".join(f"[{t.turn_id}] {t.speaker}: {t.text}" for t in turns)
@@ -123,5 +127,6 @@ def parse(reply: str, session_id: str, valid_turns: set[str]) -> SessionExtracti
             continue
         kind = "event" if str(f.get("kind", "")).lower().startswith("event") else "state"
         turns = [str(t) for t in (f.get("turns") or []) if str(t) in valid_turns]
-        facts.append(RawFact(ent, att, val, kind, turns))
+        when = str(f.get("when") or "").strip()
+        facts.append(RawFact(ent, att, val, kind, turns, "" if when.lower() in ("none", "null", "unknown") else when))
     return SessionExtraction(session_id, facts, str(obj.get("summary") or "").strip())

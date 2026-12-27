@@ -11,7 +11,7 @@ import re
 from collections import Counter
 
 from ..data.schema import Question, Turn
-from ..tokens import count_tokens
+from ..tokens import count_tokens, say_date
 from .base import Memory, Passage
 
 _WORD = re.compile(r"[a-z0-9]+")
@@ -53,8 +53,7 @@ class RAGMemory(Memory):
         self._model = None
 
     def _chunk(self, turns: list[Turn]) -> Passage:
-        stamp = turns[0].timestamp.strftime("%Y-%m-%d %H:%M") if turns[0].timestamp else ""
-        text = f"[{stamp}] " + " ".join(f"{t.speaker}: {t.text}" for t in turns)
+        text = f"[{say_date(turns[0].timestamp)}] " + " ".join(f"{t.speaker}: {t.text}" for t in turns)
         return Passage(text=text, source_ids=[t.turn_id for t in turns])
 
     def write(self, turn: Turn) -> None:

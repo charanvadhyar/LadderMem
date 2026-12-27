@@ -34,7 +34,7 @@ from ..data.schema import Question, Turn
 from ..graph.chain import FactNode, Level, forget_to_budget, link_supersession
 from ..graph.extract import (PROMPT_VERSION, SessionExtraction, build_prompt, norm_attribute,
                              norm_entity, norm_value, parse)
-from ..tokens import count_tokens
+from ..tokens import count_tokens, say_date
 from .base import Memory, Passage
 from .rag import _BM25, _tok
 
@@ -57,11 +57,12 @@ class NodeInfo:
     time: datetime | None
     session_id: str
     cited: list[str] = field(default_factory=list)   # turns the fact came from
+    when: str = ""                                    # when the fact happened, as extracted
     owned: list[str] = field(default_factory=list)   # turns whose text this node stores
 
 
 def _stamp(t: datetime | None) -> str:
-    return t.strftime("%Y-%m-%d") if t else "unknown date"
+    return say_date(t)
 
 
 class GraphMemory(Memory):
@@ -177,7 +178,8 @@ class GraphMemory(Memory):
                 node = FactNode(node_id=f"n{len(self.nodes)}", key=key if f.kind == "state" else
                                 (key[0], f"{key[1]}#{len(self.nodes)}"), value=f.value, valid_from=when)
                 self.nodes.append(node)
-                self.info[node.node_id] = NodeInfo(f.entity, f.attribute, f.value, f.kind, when, sid, list(f.turns))
+                self.info[node.node_id] = NodeInfo(f.entity, f.attribute, f.value, f.kind, when, sid, list(f.turns),
+                                                   when=f.when)
                 self.stats["facts"] += 1
                 if old is not None:
                     link_supersession(old, node, when)
@@ -235,7 +237,8 @@ class GraphMemory(Memory):
     # ---- retrieval --------------------------------------------------------------------
     @staticmethod
     def _triple(inf: NodeInfo) -> str:
-        return f"{inf.entity} - {inf.attribute.replace('_', ' ')}: {inf.value}"
+        on = f" (on {inf.when})" if inf.when else ""
+        return f"{inf.entity} - {inf.attribute.replace('_', ' ')}: {inf.value}{on}"
 
     def _render(self, n: FactNode) -> str | None:
         inf = self.info[n.node_id]
