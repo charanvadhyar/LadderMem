@@ -7,8 +7,9 @@ reader:
   max_tokens: 128
 
 judge:
-  base_url: http://localhost:8001/v1
-  model: Qwen/Qwen3-32B-AWQ
+  provider: anthropic                 # Claude judge (ANTHROPIC_API_KEY); set to openai for a local judge
+  base_url: null
+  model: claude-haiku-5-5
   enabled: false                      # token F1 needs no judge; enable for headline runs
 
 memory:
@@ -30,5 +31,6 @@ data:
   longmemeval_s: data/longmemeval/longmemeval_s_cleaned.json
   longmemeval_oracle: data/longmemeval/longmemeval_oracle.json
 
+budget_tokenizer: Qwen/Qwen3-8B        # storage and read budgets are counted with this tokenizer for every reader
 output_dir: results
 cache_dir: cache                       # built memories per system and episode, reused across budgets

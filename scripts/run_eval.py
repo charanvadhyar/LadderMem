@@ -56,6 +56,10 @@ def main() -> None:
     ap.add_argument("--fresh", action="store_true", help="ignore earlier answers in --out and start over")
     ap.add_argument("--concurrency", type=int, default=16,
                     help="LLM requests in flight at once; vLLM batches them (1 = sequential)")
+    ap.add_argument("--provider", choices=["openai", "anthropic"], default="openai",
+                    help="reader API: openai-compatible (vLLM) or the Claude API (ANTHROPIC_API_KEY)")
+    ap.add_argument("--judge-provider", choices=["openai", "anthropic"], default=None)
+    ap.add_argument("--judge-model", default=None, help="e.g. claude-haiku-5-5")
     ap.add_argument("--plain-api", action="store_true",
                     help="send no Qwen/vLLM-specific options (for hosted OpenAI-compatible APIs)")
     args = ap.parse_args()
@@ -73,24 +77,32 @@ def main() -> None:
     rc = cfg["reader"]
     extra = {} if args.plain_api else None
     reader = ChatClient(base_url=args.base_url or rc["base_url"], model=args.model or rc["model"],
-                        temperature=rc["temperature"], max_tokens=rc["max_tokens"], extra_body=extra,
-                        max_concurrent=args.concurrency)
+                        temperature=rc["temperature"], max_tokens=rc["max_tokens"],
+                        extra_body={} if args.provider == "anthropic" else extra,
+                        max_concurrent=args.concurrency, provider=args.provider)
     judge = None
     if args.judge or cfg["judge"]["enabled"]:
         jc = cfg["judge"]
-        judge = ChatClient(base_url=jc["base_url"], model=jc["model"], max_tokens=4, extra_body=extra,
-                           max_concurrent=args.concurrency)
+        jp = args.judge_provider or jc.get("provider", "openai")
+        judge = ChatClient(base_url=jc["base_url"], model=args.judge_model or jc["model"], max_tokens=256 if jp == "anthropic" else 8,
+                           extra_body={} if jp == "anthropic" else extra,
+                           max_concurrent=args.concurrency, provider=jp)
 
     read_budget = args.read_budget or cfg["memory"]["read_budget_tokens"]
     if args.system == "full_context":
         read_budget = args.read_budget or 30000   # whole history up to the reader's window
-    kwargs = {"tokenizer": args.model or rc["model"]}
+    # Budgets are always counted with one tokenizer, whatever model reads, so runs stay comparable.
+    budget_tok = cfg.get("budget_tokenizer", rc["model"])
+    kwargs = {"tokenizer": budget_tok}
     if args.system == "rag":
         kwargs["embedder"] = cfg["rag"]["embedder"]
     if args.system == "laddermem":
         ec = cfg.get("extractor", {})
         kwargs["client"] = ChatClient(base_url=ec.get("base_url") or args.base_url or rc["base_url"],
-                                      model=ec.get("model") or args.model or rc["model"], temperature=0.0,
+                                      # the extractor is the open model even when a Claude model reads,
+                                      # so a Claude-reader run reuses the cached graphs
+                                      model=ec.get("model") or (rc["model"] if args.provider == "anthropic"
+                                                                else args.model or rc["model"]), temperature=0.0,
                                       max_tokens=ec.get("max_tokens", 1500), extra_body=extra,
                                       max_concurrent=args.concurrency)
         kwargs["chunk_tokens"] = ec.get("chunk_tokens", 6000)
@@ -100,7 +112,7 @@ def main() -> None:
 
     out = args.out or Path(cfg["output_dir"]) / args.benchmark / f"{args.system}_b{args.budget}"
     summary = run(memory, episodes, reader, out, budget_frac=args.budget, read_budget=read_budget,
-                  judge_client=judge, tokenizer=args.model or rc["model"], resume=not args.fresh,
+                  judge_client=judge, tokenizer=budget_tok, resume=not args.fresh,
                   cache_dir=args.cache_dir or cfg.get("cache_dir"), concurrency=args.concurrency)
     print(json.dumps(summary, indent=2))
 
