@@ -56,6 +56,9 @@ def main() -> None:
     ap.add_argument("--fresh", action="store_true", help="ignore earlier answers in --out and start over")
     ap.add_argument("--concurrency", type=int, default=16,
                     help="LLM requests in flight at once; vLLM batches them (1 = sequential)")
+    ap.add_argument("--episode-concurrency", type=int, default=None,
+                    help="episodes processed at once (default: --concurrency; full_context defaults to 1 "
+                         "so vLLM's prefix cache reuses each history)")
     ap.add_argument("--provider", choices=["openai", "anthropic"], default="openai",
                     help="reader API: openai-compatible (vLLM) or the Claude API (ANTHROPIC_API_KEY)")
     ap.add_argument("--judge-provider", choices=["openai", "anthropic"], default=None)
@@ -113,7 +116,8 @@ def main() -> None:
     out = args.out or Path(cfg["output_dir"]) / args.benchmark / f"{args.system}_b{args.budget}"
     summary = run(memory, episodes, reader, out, budget_frac=args.budget, read_budget=read_budget,
                   judge_client=judge, tokenizer=budget_tok, resume=not args.fresh,
-                  cache_dir=args.cache_dir or cfg.get("cache_dir"), concurrency=args.concurrency)
+                  cache_dir=args.cache_dir or cfg.get("cache_dir"), concurrency=args.concurrency,
+                  episode_concurrency=args.episode_concurrency or (1 if args.system == "full_context" else None))
     print(json.dumps(summary, indent=2))
 
 

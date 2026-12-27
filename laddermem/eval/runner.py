@@ -98,7 +98,7 @@ def _build(memory: Memory, ep: Episode, cache_dir: Path | None) -> str:
 def run(memory: Memory, episodes: list[Episode], reader: ChatClient, out_dir: str | Path,
         budget_frac: float = 1.0, read_budget: int = 2000, judge_client: ChatClient | None = None,
         tokenizer: str | None = None, resume: bool = True, cache_dir: str | Path | None = None,
-        concurrency: int = 1) -> dict:
+        concurrency: int = 1, episode_concurrency: int | None = None) -> dict:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     cache_dir = Path(cache_dir) if cache_dir else None
@@ -137,7 +137,7 @@ def run(memory: Memory, episodes: list[Episode], reader: ChatClient, out_dir: st
                 bar.update(1)
 
         def episode(ep: Episode, todo: list[Question]) -> None:
-            mem = memory if concurrency == 1 else memory.fresh()
+            mem = memory if (concurrency == 1 or (episode_concurrency or concurrency) == 1) else memory.fresh()
             how = _build(mem, ep, cache_dir)
             full_tokens = mem.stored_tokens()
             fs = mem.forget(int(full_tokens * budget_frac)) if budget_frac < 1.0 else None
@@ -157,7 +157,10 @@ def run(memory: Memory, episodes: list[Episode], reader: ChatClient, out_dir: st
             for ep, todo in work:
                 episode(ep, todo)
         else:
-            with ThreadPoolExecutor(max_workers=min(concurrency, len(work) or 1)) as pool:
+            # episode_concurrency=1 keeps every request on one history at a time, so vLLM's prefix
+            # cache reuses it (large win for full-context, whose prompts share a long history).
+            ew = episode_concurrency or concurrency
+            with ThreadPoolExecutor(max_workers=min(ew, len(work) or 1)) as pool:
                 list(pool.map(lambda w: episode(*w), work))
     bar.close()
     summary = summarize(rows)
