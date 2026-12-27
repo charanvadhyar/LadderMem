@@ -137,3 +137,27 @@ def test_fact_shows_the_reply_while_it_is_stored():
     from laddermem.graph.chain import Level
     reply.level = Level.REMOVED                     # once the reply is forgotten, it is not shown
     assert "Ravi" not in mem._render(infosys)
+
+
+def test_sibling_facts_are_retrieved_together():
+    from laddermem.data.schema import Question, Turn
+    from datetime import datetime
+
+    class Camps:
+        model = "fake"
+        def chat_many(self, batch, max_tokens=None, on_result=None):
+            out = []
+            for m in batch:
+                tid = re.search(r"\[(\w+:\d+)\]", m[0]["content"]).group(1)
+                place = {"s1": "beach", "s2": "mountains", "s3": "forest"}[tid.split(":")[0]]
+                out.append(json.dumps({"facts": [{"entity": "Melanie", "attribute": "camped_at", "value": place,
+                                                  "kind": "event", "turns": [tid]}], "summary": ""}))
+            return out
+
+    mem = GraphMemory(client=Camps())
+    for k, (sid, text) in enumerate([("s1", "We camped by the sea, lovely"), ("s2", "Up in the hills this time"),
+                                     ("s3", "Among tall trees, so quiet")]):
+        mem.write(Turn(f"{sid}:0", sid, "Melanie", text, datetime(2023, 5 + k, 1)))
+    mem.finish()
+    text = " ".join(p.text for p in mem.retrieve(Question("q", "Where has Melanie camped by the sea?", "x", "multi-hop"), 2000))
+    assert all(p in text for p in ("beach", "mountains", "forest"))

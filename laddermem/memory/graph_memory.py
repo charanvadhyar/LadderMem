@@ -44,9 +44,13 @@ SINGLE_VALUED = {"works_at", "job_title", "lives_in", "studies_at", "relationshi
                  "age", "goal", "health", "uses", "prefers", "plans_to", "pet_name"}
 
 
+# How many other facts with the same entity and attribute retrieval may add for each picked fact,
+# so list questions ("where has Melanie camped?") see every session's answer, not only the best match.
+SIBLINGS = 6
+
 # Bump when the way a graph is built from extraction replies changes, so cached graphs are rebuilt
 # (the replies themselves stay cached under PROMPT_VERSION and are reused).
-BUILD_VERSION = "b2"
+BUILD_VERSION = "b2"   # retrieval changes need no rebuild; only build changes bump this
 
 
 def single_valued(attribute: str) -> bool:
@@ -321,19 +325,50 @@ class GraphMemory(Memory):
             return []
         scores = bm25.scores(_tok(question.question))
         by_node = {id(it[3]): i for i, it in enumerate(items) if it[3] is not None}
-        picked, total = [], 0
-        for i in sorted(range(len(items)), key=lambda i: -scores[i]):
-            if scores[i] <= 0 and picked:
-                break
-            if i in picked or total + sizes[i] > read_budget:
-                continue
+        ranked = sorted(range(len(items)), key=lambda i: -scores[i])
+        picked: list[int] = []
+        chosen: set[int] = set()
+        total = 0
+
+        def take(i: int, limit: int) -> bool:
+            nonlocal total
+            if i in chosen or total + sizes[i] > limit:
+                return False
             picked.append(i)
+            chosen.add(i)
             total += sizes[i]
             node = items[i][3]
             if node is not None and node.superseded_by is not None:      # pull in the current version
                 j = by_node.get(id(node.chain()[-1]))
-                if j is not None and j not in picked and total + sizes[j] <= read_budget:
+                if j is not None and j not in chosen and total + sizes[j] <= limit:
                     picked.append(j)
+                    chosen.add(j)
                     total += sizes[j]
+            return True
+
+        def fill(limit: int) -> None:
+            for i in ranked:
+                if scores[i] <= 0 and picked:
+                    break
+                take(i, limit)
+
+        # 1. best matches up to 70% of the budget; 2. facts sharing a picked fact's entity and
+        # attribute (list questions); 3. top up with the next best matches.
+        fill(int(read_budget * 0.7))
+        family: dict[tuple[str, str], list[int]] = {}
+        for i, it in enumerate(items):
+            node = it[3]
+            if node is not None and self.info[node.node_id].kind != "turn":
+                family.setdefault((node.key[0], node.key[1].split("#")[0]), []).append(i)
+        for i in list(picked):
+            node = items[i][3]
+            if node is None or self.info[node.node_id].kind == "turn":
+                continue
+            added = 0
+            for j in sorted(family.get((node.key[0], node.key[1].split("#")[0]), []), key=lambda j: -scores[j]):
+                if added >= SIBLINGS:
+                    break
+                added += take(j, read_budget)
+        fill(read_budget)
         picked.sort(key=lambda i: (items[i][2] or datetime.min, i))
         return [Passage(text=items[i][0], source_ids=list(items[i][1]), score=float(scores[i])) for i in picked]

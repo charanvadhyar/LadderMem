@@ -17,8 +17,25 @@ from .base import Memory, Passage
 _WORD = re.compile(r"[a-z0-9]+")
 
 
+_STOP = set("a an the and or of to in on at for with by from is are was were be been am do does did has have "
+             "had i you he she it we they me him her us them my your his its our their what which who whom "
+             "when where why how this that these those".split())
+
+
+def _stem(w: str) -> str:
+    """A light suffix stripper, so "camped", "camping" and "camps" all match "camp"."""
+    for suf, keep in (("ies", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", ""), ("ly", "")):
+        if w.endswith(suf) and len(w) - len(suf) >= 3:
+            w = w[: -len(suf)] + keep
+            if keep == "" and len(w) > 3 and w[-1] == w[-2] and w[-1] not in "lsz":
+                w = w[:-1]                    # "swimming" -> "swimm" -> "swim"
+            break
+    return w
+
+
 def _tok(s: str) -> list[str]:
-    return _WORD.findall(s.lower())
+    """Tokens for BM25 (used by every system): lower case, stop words dropped, lightly stemmed."""
+    return [_stem(w) for w in _WORD.findall(s.lower()) if w not in _STOP]
 
 
 class _BM25:
