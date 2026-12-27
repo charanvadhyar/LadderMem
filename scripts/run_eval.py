@@ -19,12 +19,32 @@ from laddermem.llm import ChatClient
 from laddermem.memory import SYSTEMS
 
 
+def stratified(episodes, n, seed=0):
+    """Take episodes round-robin over the type of their first question, so a small pilot of
+    LongMemEval covers every question type (the file is sorted by type)."""
+    import random
+    groups = {}
+    for ep in episodes:
+        groups.setdefault(ep.questions[0].qtype if ep.questions else "", []).append(ep)
+    rng = random.Random(seed)
+    for g in groups.values():
+        rng.shuffle(g)
+    out, keys = [], sorted(groups)
+    while len(out) < min(n, len(episodes)):
+        for k in keys:
+            if groups[k] and len(out) < n:
+                out.append(groups[k].pop())
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/default.yaml")
     ap.add_argument("--benchmark", choices=["locomo", "longmemeval_s", "longmemeval_oracle"], default="locomo")
     ap.add_argument("--system", choices=sorted(SYSTEMS), default="rag")
-    ap.add_argument("--limit", type=int, default=None, help="number of episodes (conversations or questions)")
+    ap.add_argument("--limit", type=int, default=None, help="first N episodes (conversations or questions)")
+    ap.add_argument("--sample", type=int, default=None,
+                    help="N episodes spread evenly over question types (fixed seed); for pilots")
     ap.add_argument("--budget", type=float, default=1.0, help="storage budget as a fraction of the history")
     ap.add_argument("--read-budget", type=int, default=None)
     ap.add_argument("--no-adversarial", action="store_true", help="drop LoCoMo category 5")
@@ -45,7 +65,9 @@ def main() -> None:
         episodes = load_locomo(cfg["data"]["locomo"], include_adversarial=not args.no_adversarial)
     else:
         episodes = load_longmemeval(cfg["data"][args.benchmark])
-    if args.limit:
+    if args.sample:
+        episodes = stratified(episodes, args.sample)
+    elif args.limit:
         episodes = episodes[: args.limit]
 
     rc = cfg["reader"]
