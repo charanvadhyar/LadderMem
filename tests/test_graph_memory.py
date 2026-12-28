@@ -210,8 +210,8 @@ def test_rag_with_summaries_keeps_no_facts_and_drops_oldest_chunks():
     m, ep = _built_as(RAGWithSummaries)
     assert all(m.info[n.node_id].kind == "turn" for n in m.nodes)
     assert m.cache_tag == _built()[0].cache_tag
-    full = m.stored_tokens()
-    st = m.forget(full // 2)
+    newest = max(m.nodes, key=lambda n: m.info[n.node_id].time)
+    st = m.forget(m.summary_tokens() + newest.tokens())      # room for exactly the newest chunk
     assert st["met_budget"]
     from laddermem.graph.chain import Level
     kept = [n for n in m.nodes if n.level == Level.VERBATIM]
