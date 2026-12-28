@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from ..data.schema import Question, Turn
-from ..graph.chain import FactNode, Level, forget_to_budget, link_supersession
+from ..graph.chain import FactNode, Level, check_invariant, forget_to_budget, link_supersession
 from ..graph.extract import (PROMPT_VERSION, SessionExtraction, build_prompt, norm_attribute,
                              norm_entity, norm_value, parse)
 from ..tokens import count_tokens, say_date
@@ -272,9 +272,27 @@ class GraphMemory(Memory):
         return base
 
     def forget(self, budget_tokens: int, keep_score=None) -> dict:
+        """Demote facts under the chain-safe rule until storage fits. Session summaries count
+        against the budget too: when they alone exceed it, the oldest summaries are dropped, and
+        the facts that only they still held (level SUMMARY) are removed with them. Dropping oldest
+        first keeps the chain-safe order, as older versions always come from older sessions."""
         floor = self.summary_tokens()
         stats = forget_to_budget(self.nodes, max(budget_tokens - floor, 0), keep_score or self.keep_score_heuristic)
-        stats.update(summary_tokens=floor, met_budget=self.stored_tokens() <= budget_tokens)
+        dropped = 0
+        if self.stored_tokens() > budget_tokens:
+            for sid in sorted(self.summaries, key=lambda s: (self._session_time(s) or datetime.min)):
+                if self.stored_tokens() <= budget_tokens:
+                    break
+                if not self.summaries[sid]:
+                    continue
+                self.summaries[sid] = ""
+                dropped += 1
+                for n in self.nodes:
+                    if self.info[n.node_id].session_id == sid and n.level == Level.SUMMARY:
+                        n.level = Level.REMOVED
+            check_invariant(self.nodes)
+        stats.update(summary_tokens=floor, summaries_dropped=dropped,
+                     met_budget=self.stored_tokens() <= budget_tokens)
         self._index = None
         return stats
 

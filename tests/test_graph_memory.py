@@ -161,3 +161,13 @@ def test_sibling_facts_are_retrieved_together():
     mem.finish()
     text = " ".join(p.text for p in mem.retrieve(Question("q", "Where has Melanie camped by the sea?", "x", "multi-hop"), 2000))
     assert all(p in text for p in ("beach", "mountains", "forest"))
+
+
+def test_summaries_count_against_the_budget():
+    mem, _ = _built()
+    mem.summaries = {sid: "word " * 200 for sid in mem.summaries}     # summaries far over a small budget
+    st = mem.forget(150)
+    check_invariant(mem.nodes)
+    assert st["met_budget"] and mem.stored_tokens() <= 150 and st["summaries_dropped"] >= 1
+    first = min(mem.sessions, key=mem._session_time)
+    assert mem.summaries[first] == ""                                 # oldest session went first

@@ -69,6 +69,16 @@ def score(q: Question, pred: str, judge_client: ChatClient | None) -> dict:
     return out
 
 
+_HIST: dict = {}
+
+
+def history_size(ep: Episode, tokenizer: str | None) -> int:
+    key = (ep.episode_id, tokenizer)
+    if key not in _HIST:
+        _HIST[key] = sum(count_tokens(f"{t.speaker}: {t.text}", tokenizer) for t in ep.turns)
+    return _HIST[key]
+
+
 def load_done(log_path: Path) -> list[dict]:
     """Rows already written by an earlier session. A last line cut off mid-write is dropped."""
     rows = []
@@ -119,12 +129,14 @@ def run(memory: Memory, episodes: list[Episode], reader: ChatClient, out_dir: st
     bar = tqdm(total=sum(len(t) for _, t in work), desc=memory.name)
 
     with log_path.open("a", encoding="utf-8") as log:
-        def ask(mem: Memory, ep: Episode, q: Question, stored: int, full_tokens: int) -> None:
+        def ask(mem: Memory, ep: Episode, q: Question, stored: int, full_tokens: int,
+                history_tokens: int, budget_tokens: int) -> None:
             passages = mem.retrieve(q, read_budget)
             pred, context = answer(reader, q, passages)
             row = {"episode": ep.episode_id, "question_id": q.question_id, "qtype": q.qtype,
                    "question": q.question, "gold": q.answer, "pred": pred,
                    "unanswerable": q.unanswerable, "stored_tokens": stored, "full_tokens": full_tokens,
+                   "history_tokens": history_tokens, "budget_tokens": budget_tokens if budget_frac < 1.0 else None,
                    "read_tokens": count_tokens(context, tokenizer),
                    "retrieved_ids": [i for p in passages for i in p.source_ids],
                    "evidence": q.evidence, **score(q, pred, judge_client)}
@@ -140,7 +152,11 @@ def run(memory: Memory, episodes: list[Episode], reader: ChatClient, out_dir: st
             mem = memory if (concurrency == 1 or (episode_concurrency or concurrency) == 1) else memory.fresh()
             how = _build(mem, ep, cache_dir)
             full_tokens = mem.stored_tokens()
-            fs = mem.forget(int(full_tokens * budget_frac)) if budget_frac < 1.0 else None
+            # The budget is a fraction of the history's own tokens (speaker and text of every turn),
+            # counted once with the budget tokenizer, so every system gets the same number of tokens.
+            history_tokens = history_size(ep, tokenizer)
+            budget_tokens = int(history_tokens * budget_frac)
+            fs = mem.forget(budget_tokens) if budget_frac < 1.0 else None
             stored = mem.stored_tokens()
             with lock:
                 builds[how] += 1
@@ -148,10 +164,10 @@ def run(memory: Memory, episodes: list[Episode], reader: ChatClient, out_dir: st
                     forget_stats.append(fs)
             if concurrency == 1 or len(todo) == 1:
                 for q in todo:
-                    ask(mem, ep, q, stored, full_tokens)
+                    ask(mem, ep, q, stored, full_tokens, history_tokens, budget_tokens)
             else:
                 with ThreadPoolExecutor(max_workers=min(concurrency, len(todo))) as pool:
-                    list(pool.map(lambda q: ask(mem, ep, q, stored, full_tokens), todo))
+                    list(pool.map(lambda q: ask(mem, ep, q, stored, full_tokens, history_tokens, budget_tokens), todo))
 
         if concurrency == 1:
             for ep, todo in work:

@@ -62,6 +62,14 @@ def main() -> None:
         rec.append(mean(len(set(runs[s][k]["evidence"]) & set(runs[s][k]["retrieved_ids"])) /
                         len(runs[s][k]["evidence"]) for k in ks) if ks else float("nan"))
     print(f"{'evidence recall':26s} {'':4s} " + " ".join(f"{v:12.3f}" for v in rec))
+    def per_episode(s):
+        return {k[0]: runs[s][k] for k in shared}.values()
+    if any(r.get("budget_tokens") for s in args.systems for r in per_episode(s)):
+        used = [mean(r["stored_tokens"] / r["history_tokens"] for r in per_episode(s)) for s in args.systems]
+        over = [sum(r["stored_tokens"] > r["budget_tokens"] for r in per_episode(s)) for s in args.systems]
+        n_ep = len({k[0] for k in shared})
+        print(f"{'stored / history':26s} {'':4s} " + " ".join(f"{v:12.3f}" for v in used))
+        print(f"{'episodes over budget':26s} {'':4s} " + " ".join(f"{f'{v}/{n_ep}':>12s}" for v in over))
     ans = [k for k in shared if not runs[args.systems[0]][k]["unanswerable"]]
     if ans:
         f1a = [mean(runs[s][k].get(args.metric, 0.0) for k in ans) for s in args.systems]
