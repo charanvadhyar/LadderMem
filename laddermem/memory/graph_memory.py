@@ -84,6 +84,7 @@ class GraphMemory(Memory):
     chain_safe = True      # False: forgetting ignores the order of versions
     summaries_only = False # True: store only session summaries
     random_scores = False  # True: keep scores are random, not the heuristic
+    no_facts = False       # True: summaries plus raw turn-and-reply chunks only, oldest dropped first
 
     def __init__(self, client=None, tokenizer: str | None = None, chunk_tokens: int = 6000,
                  extract_max_tokens: int = 1500, extract_cache: str | None = None):
@@ -124,6 +125,11 @@ class GraphMemory(Memory):
 
     def _apply_variant(self) -> None:
         """Turn a built graph into this variant's starting state (cheap; done after build or load)."""
+        if self.no_facts:
+            # rebuild storage as summaries + turn-and-reply chunks, ignoring every extracted fact
+            self.nodes, self.info = [], {}
+            self.stats["turn_nodes"] = 0
+            self._assign_turns_and_costs()
         if not self.ladder:
             for n in self.nodes:                       # the triple-only level costs as much as the whole
                 n.cost[Level.FACT] = n.cost[Level.VERBATIM]
@@ -291,6 +297,9 @@ class GraphMemory(Memory):
         if self.random_scores:
             import random
             return random.Random(n.node_id).random()
+        if self.no_facts:          # oldest first, as in the RAG baseline (forgetting divides by size,
+            t = self.info[n.node_id].time          # so multiply it back to get pure time order)
+            return (t.timestamp() if t else 0.0) * max(n.tokens(), 1)
         inf = self.info[n.node_id]
         base = {"state": 1.0, "event": 0.6, "turn": 0.3}[inf.kind]
         if not n.is_head:
@@ -443,3 +452,11 @@ class LadderMemRandomScore(GraphMemory):
     """Ablation: random keep scores in place of the heuristic."""
     name = "laddermem_random"
     random_scores = True
+
+
+class RAGWithSummaries(GraphMemory):
+    """Baseline: the same session summaries plus raw turn-and-reply chunks, no facts; under a
+    budget the oldest chunks go first, then the oldest summaries. Tests whether LadderMem's fact
+    graph adds anything over summaries + RAG."""
+    name = "rag_summaries"
+    no_facts = True

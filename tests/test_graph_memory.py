@@ -203,3 +203,17 @@ def test_ablation_variants():
         if text and nl.info[n.node_id].kind != "turn" and nl.info[n.node_id].owned:
             assert "\n" in text
     assert _built_as(LadderMemNoChain)[0].cache_tag == _built()[0].cache_tag   # variants share builds
+
+
+def test_rag_with_summaries_keeps_no_facts_and_drops_oldest_chunks():
+    from laddermem.memory import RAGWithSummaries
+    m, ep = _built_as(RAGWithSummaries)
+    assert all(m.info[n.node_id].kind == "turn" for n in m.nodes)
+    assert m.cache_tag == _built()[0].cache_tag
+    full = m.stored_tokens()
+    st = m.forget(full // 2)
+    assert st["met_budget"]
+    from laddermem.graph.chain import Level
+    kept = [n for n in m.nodes if n.level == Level.VERBATIM]
+    gone = [n for n in m.nodes if n.level < Level.VERBATIM]
+    assert kept and gone and max(m.info[n.node_id].time for n in gone) <= min(m.info[n.node_id].time for n in kept)

@@ -99,7 +99,7 @@ def main() -> None:
     kwargs = {"tokenizer": budget_tok}
     if args.system in ("rag", "rag_random"):
         kwargs["embedder"] = cfg["rag"]["embedder"]
-    if args.system.startswith("laddermem"):
+    if args.system.startswith("laddermem") or args.system == "rag_summaries":
         ec = cfg.get("extractor", {})
         kwargs["client"] = ChatClient(base_url=ec.get("base_url") or args.base_url or rc["base_url"],
                                       # the extractor is the open model even when a Claude model reads,
