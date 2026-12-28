@@ -171,3 +171,35 @@ def test_summaries_count_against_the_budget():
     assert st["met_budget"] and mem.stored_tokens() <= 150 and st["summaries_dropped"] >= 1
     first = min(mem.sessions, key=mem._session_time)
     assert mem.summaries[first] == ""                                 # oldest session went first
+
+
+def _built_as(cls):
+    ep = load_locomo_tmp()
+    mem = cls(client=FakeExtractor())
+    for t in ep.turns:
+        mem.write(t)
+    mem.finish()
+    return mem, ep
+
+
+def test_ablation_variants():
+    from laddermem.graph.chain import Level
+    from laddermem.memory import (LadderMemNoChain, LadderMemNoLadder, LadderMemRandomScore,
+                                  LadderMemSummariesOnly)
+    full = _built()[0].stored_tokens()
+    s_only, _ = _built_as(LadderMemSummariesOnly)
+    assert s_only.stored_tokens() == s_only.summary_tokens()
+    assert all(p.text.split("] ", 1)[1].startswith("Session summary") for p in s_only.retrieve(_built()[1].questions[0], 2000))
+    for cls in (LadderMemNoLadder, LadderMemNoChain, LadderMemRandomScore):
+        m, _ = _built_as(cls)
+        st = m.forget(full // 3)
+        assert st["met_budget"], cls.__name__
+        if cls is not LadderMemNoChain:
+            check_invariant(m.nodes)
+    nl, _ = _built_as(LadderMemNoLadder)
+    nl.forget(full // 2)
+    for n in nl.nodes:                                    # never shown as a bare triple
+        text = nl._render(n)
+        if text and nl.info[n.node_id].kind != "turn" and nl.info[n.node_id].owned:
+            assert "\n" in text
+    assert _built_as(LadderMemNoChain)[0].cache_tag == _built()[0].cache_tag   # variants share builds

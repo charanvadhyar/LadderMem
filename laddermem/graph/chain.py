@@ -124,11 +124,12 @@ def check_invariant(nodes: list[FactNode]) -> None:
 
 
 def forget_to_budget(nodes: list[FactNode], budget_tokens: int,
-                     keep_score: Callable[[FactNode], float]) -> dict:
+                     keep_score: Callable[[FactNode], float], chain_safe: bool = True) -> dict:
     """Demote nodes, lowest keep-score per token first, until storage fits the budget.
 
     When the chosen node cannot move because an older version would end up above it, the
-    older version is demoted instead and the chosen node is retried later. Returns counts of
+    older version is demoted instead and the chosen node is retried later (chain_safe=False turns
+    the rule off, for the ablation: every node moves on its own score). Returns counts of
     moves and of overrides (how often the chain-safe rule changed the scorer's choice).
     """
     used = sum(n.tokens() for n in nodes)
@@ -144,7 +145,15 @@ def forget_to_budget(nodes: list[FactNode], budget_tokens: int,
         _, _, node = heapq.heappop(heap)
         if node.level == Level.REMOVED:
             continue
-        if can_demote(node):
+        if not chain_safe:
+            before = node.tokens()
+            node.level = Level(node.level - 1)
+            used -= before - node.tokens()
+            stats["moves"] += 1
+            if node.level > Level.REMOVED:
+                counter += 1
+                heapq.heappush(heap, (priority(node), counter, node))
+        elif can_demote(node):
             used -= demote(node)
             stats["moves"] += 1
             if node.level > Level.REMOVED:

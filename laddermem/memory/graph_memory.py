@@ -79,6 +79,12 @@ class GraphMemory(Memory):
     cacheable = True
     _no_cache = ("_init_kwargs", "client", "_index", "_index_lock", "extract_cache", "_by_id")
 
+    # Ablation switches, set by the variant classes below
+    ladder = True          # False: a fact is kept whole or not at all (no short-triple level)
+    chain_safe = True      # False: forgetting ignores the order of versions
+    summaries_only = False # True: store only session summaries
+    random_scores = False  # True: keep scores are random, not the heuristic
+
     def __init__(self, client=None, tokenizer: str | None = None, chunk_tokens: int = 6000,
                  extract_max_tokens: int = 1500, extract_cache: str | None = None):
         self._init_kwargs = {"client": client, "tokenizer": tokenizer, "chunk_tokens": chunk_tokens,
@@ -102,7 +108,8 @@ class GraphMemory(Memory):
     @property
     def cache_tag(self) -> str:
         model = getattr(self.client, "model", "none")
-        return f"{self.name}_{PROMPT_VERSION}_{re.sub(r'[^A-Za-z0-9.-]+', '-', model)}"
+        # "laddermem" for every variant: ablations share the same extraction and built graphs
+        return f"laddermem_{PROMPT_VERSION}_{re.sub(r'[^A-Za-z0-9.-]+', '-', model)}"
 
     @property
     def build_tag(self) -> str:
@@ -110,8 +117,23 @@ class GraphMemory(Memory):
 
     def load(self, path) -> bool:
         ok = super().load(path)
+        if ok:
+            self._apply_variant()
         self._index = None
         return ok
+
+    def _apply_variant(self) -> None:
+        """Turn a built graph into this variant's starting state (cheap; done after build or load)."""
+        if not self.ladder:
+            for n in self.nodes:                       # the triple-only level costs as much as the whole
+                n.cost[Level.FACT] = n.cost[Level.VERBATIM]
+        if self.summaries_only:
+            for n in self.nodes:
+                n.level = Level.REMOVED
+
+    def _eff(self, n: FactNode) -> Level:
+        """The level a node is shown at: without the ladder, FACT means kept whole."""
+        return Level.VERBATIM if (not self.ladder and n.level == Level.FACT) else n.level
 
     # ---- write path -------------------------------------------------------------------
     def write(self, turn: Turn) -> None:
@@ -202,6 +224,7 @@ class GraphMemory(Memory):
                 if f.kind == "state" and single_valued(key[1]):
                     heads[key] = node
         self._assign_turns_and_costs()
+        self._apply_variant()
 
     def _assign_turns_and_costs(self) -> None:
         owner: dict[str, str] = {}
@@ -255,7 +278,7 @@ class GraphMemory(Memory):
         if by_id is None or len(by_id) != len(self.nodes):
             by_id = self._by_id = {m.node_id: m for m in self.nodes}
         holder = by_id.get(self.owner.get(nxt))
-        return nxt if holder is not None and holder.level == Level.VERBATIM else None
+        return nxt if holder is not None and self._eff(holder) == Level.VERBATIM else None
 
     # ---- storage and forgetting -------------------------------------------------------
     def summary_tokens(self) -> int:
@@ -265,6 +288,9 @@ class GraphMemory(Memory):
         return self.summary_tokens() + sum(n.tokens() for n in self.nodes)
 
     def keep_score_heuristic(self, n: FactNode) -> float:
+        if self.random_scores:
+            import random
+            return random.Random(n.node_id).random()
         inf = self.info[n.node_id]
         base = {"state": 1.0, "event": 0.6, "turn": 0.3}[inf.kind]
         if not n.is_head:
@@ -277,7 +303,8 @@ class GraphMemory(Memory):
         the facts that only they still held (level SUMMARY) are removed with them. Dropping oldest
         first keeps the chain-safe order, as older versions always come from older sessions."""
         floor = self.summary_tokens()
-        stats = forget_to_budget(self.nodes, max(budget_tokens - floor, 0), keep_score or self.keep_score_heuristic)
+        stats = forget_to_budget(self.nodes, max(budget_tokens - floor, 0), keep_score or self.keep_score_heuristic,
+                                 chain_safe=self.chain_safe)
         dropped = 0
         if self.stored_tokens() > budget_tokens:
             for sid in sorted(self.summaries, key=lambda s: (self._session_time(s) or datetime.min)):
@@ -290,7 +317,8 @@ class GraphMemory(Memory):
                 for n in self.nodes:
                     if self.info[n.node_id].session_id == sid and n.level == Level.SUMMARY:
                         n.level = Level.REMOVED
-            check_invariant(self.nodes)
+            if self.chain_safe:
+                check_invariant(self.nodes)
         stats.update(summary_tokens=floor, summaries_dropped=dropped,
                      met_budget=self.stored_tokens() <= budget_tokens)
         self._index = None
@@ -304,7 +332,8 @@ class GraphMemory(Memory):
 
     def _render(self, n: FactNode) -> str | None:
         inf = self.info[n.node_id]
-        if n.level <= Level.SUMMARY or (inf.kind == "turn" and n.level < Level.VERBATIM):
+        lvl = self._eff(n)
+        if lvl <= Level.SUMMARY or (inf.kind == "turn" and lvl < Level.VERBATIM):
             return None
         if inf.kind == "turn":
             return f"[{_stamp(inf.time)}] " + " ".join(f"{self.turns[t].speaker}: {self.turns[t].text}"
@@ -313,7 +342,7 @@ class GraphMemory(Memory):
         if n.superseded_by is not None:
             head = n.chain()[-1]
             text += f" (later replaced: {self.info[head.node_id].value}, {_stamp(self.info[head.node_id].time)})"
-        if n.level == Level.VERBATIM and inf.owned:
+        if lvl == Level.VERBATIM and inf.owned:
             shown = inf.owned + [c for c in [self._context_turn(n)] if c]
             text += "\n" + "\n".join(f"  {self.turns[t].speaker}: {self.turns[t].text}" for t in shown)
         return text
@@ -331,7 +360,7 @@ class GraphMemory(Memory):
                     if text:
                         inf = self.info[n.node_id]
                         ids = (inf.owned + [c for c in [self._context_turn(n)] if c and inf.kind != "turn"]
-                               if n.level == Level.VERBATIM else inf.cited)
+                               if self._eff(n) == Level.VERBATIM else inf.cited)
                         items.append((text, ids, inf.time, n))
                 bm25 = _BM25([_tok(i[0]) for i in items]) if items else None
                 self._index = (items, bm25, [count_tokens(i[0], self.tokenizer) for i in items])
@@ -390,3 +419,27 @@ class GraphMemory(Memory):
         fill(read_budget)
         picked.sort(key=lambda i: (items[i][2] or datetime.min, i))
         return [Passage(text=items[i][0], source_ids=list(items[i][1]), score=float(scores[i])) for i in picked]
+
+
+class LadderMemSummariesOnly(GraphMemory):
+    """Ablation: keep only the session summaries (the top layer)."""
+    name = "laddermem_summaries"
+    summaries_only = True
+
+
+class LadderMemNoLadder(GraphMemory):
+    """Ablation: no short-triple level; a fact is kept with its turns or not at all."""
+    name = "laddermem_noladder"
+    ladder = False
+
+
+class LadderMemNoChain(GraphMemory):
+    """Ablation: forgetting ignores the chain-safe rule."""
+    name = "laddermem_nochain"
+    chain_safe = False
+
+
+class LadderMemRandomScore(GraphMemory):
+    """Ablation: random keep scores in place of the heuristic."""
+    name = "laddermem_random"
+    random_scores = True
