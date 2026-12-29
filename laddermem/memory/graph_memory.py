@@ -141,10 +141,12 @@ class GraphMemory(Memory):
 
     def load(self, path) -> bool:
         ok = super().load(path)
-        if ok:
-            self._apply_variant()
         self._index = None
         return ok
+
+    def prepare(self) -> None:
+        self._apply_variant()
+        self._index = None
 
     def _apply_variant(self) -> None:
         """Turn a built graph into this variant's starting state (cheap; done after build or load)."""
@@ -279,7 +281,6 @@ class GraphMemory(Memory):
         if self.verify_links and candidates:
             self._verify_and_link(candidates)
         self._assign_turns_and_costs()
-        self._apply_variant()
 
     # ---- verified version links ---------------------------------------------------------
     def _fact_line(self, n: FactNode) -> str:

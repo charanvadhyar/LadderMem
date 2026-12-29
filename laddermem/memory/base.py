@@ -43,6 +43,12 @@ class Memory(ABC):
     def stored_tokens(self) -> int:
         """Current storage size in tokens."""
 
+    def prepare(self) -> None:
+        """Called after a build is finished (and cached) or loaded from the cache: turns the canonical
+        build into this variant's starting state. The cache always holds the canonical build, so
+        variants sharing a cache never see each other's changes."""
+        return None
+
     def finish(self) -> None:
         """Called once after the last write of an episode, before forgetting and retrieval.
         Systems that batch their write work (e.g. LLM extraction per session) do it here."""

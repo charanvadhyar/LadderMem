@@ -100,12 +100,14 @@ def _build(memory: Memory, ep: Episode, cache_dir: Path | None) -> str:
     memory.reset()
     cache = cache_dir / memory.build_tag / f"{ep.episode_id}.pkl" if (cache_dir and memory.cacheable) else None
     if cache is not None and memory.load(cache):
+        memory.prepare()
         return "cache"
     for turn in ep.turns:
         memory.write(turn)
     memory.finish()
     if cache is not None:
-        memory.save(cache)
+        memory.save(cache)        # the canonical build, before any variant changes it
+    memory.prepare()
     return "built"
 
 

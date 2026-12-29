@@ -42,7 +42,7 @@ def _built():
     mem = GraphMemory(client=FakeExtractor())
     for t in ep.turns:
         mem.write(t)
-    mem.finish()
+    mem.finish(); mem.prepare()
     return mem, ep
 
 
@@ -102,7 +102,7 @@ def test_extraction_replies_cached_by_prompt(tmp_path):
         mem = GraphMemory(client=ext, extract_cache=str(tmp_path))
         for t in ep.turns:
             mem.write(t)
-        mem.finish()
+        mem.finish(); mem.prepare()
     assert ext.calls == 2 and mem.stats["chunks_from_cache"] == 2     # second build sent nothing
     assert mem.stats["supersessions"] == 1
 
@@ -158,7 +158,7 @@ def test_sibling_facts_are_retrieved_together():
     for k, (sid, text) in enumerate([("s1", "We camped by the sea, lovely"), ("s2", "Up in the hills this time"),
                                      ("s3", "Among tall trees, so quiet")]):
         mem.write(Turn(f"{sid}:0", sid, "Melanie", text, datetime(2023, 5 + k, 1)))
-    mem.finish()
+    mem.finish(); mem.prepare()
     text = " ".join(p.text for p in mem.retrieve(Question("q", "Where has Melanie camped by the sea?", "x", "multi-hop"), 2000))
     assert all(p in text for p in ("beach", "mountains", "forest"))
 
@@ -178,7 +178,7 @@ def _built_as(cls):
     mem = cls(client=FakeExtractor())
     for t in ep.turns:
         mem.write(t)
-    mem.finish()
+    mem.finish(); mem.prepare()
     return mem, ep
 
 
@@ -252,7 +252,7 @@ def test_b3_only_single_valued_attributes_chain_and_placeholders_are_dropped():
     mem = GraphMemory(client=Plans())
     for k, sid in enumerate(("s1", "s2")):
         mem.write(Turn(f"{sid}:0", sid, "user", "hello", datetime(2023, 1 + k, 1)))
-    mem.finish()
+    mem.finish(); mem.prepare()
     assert mem.stats["supersessions"] == 1                     # only lives_in: Delhi -> Pune
     assert mem.stats["placeholders_skipped"] == 2
     assert not any(mem.info[n.node_id].value == "not mentioned" for n in mem.nodes)
@@ -294,7 +294,7 @@ def test_verified_links_keep_only_replacements(tmp_path):
         mem = LadderMemVerified(client=Both(), extract_cache=str(tmp_path))
         for k, sid in enumerate(("s1", "s2")):
             mem.write(Turn(f"{sid}:0", sid, "user", "hello", datetime(2023, 1 + k, 1)))
-        mem.finish()
+        mem.finish(); mem.prepare()
         return mem
 
     mem = build()
@@ -306,3 +306,18 @@ def test_verified_links_keep_only_replacements(tmp_path):
     build()
     assert Both.verify_calls == calls                          # verification replies were cached
     assert mem.build_tag.endswith("_b3v1")
+
+
+def test_variant_built_first_does_not_change_the_shared_cache(tmp_path):
+    """Regression: rag_summaries built first used to save its stripped graph, and laddermem
+    then loaded a graph with no facts (FactConsolidation pilot, 29 Dec 2026)."""
+    from laddermem.memory import RAGWithSummaries
+    p = tmp_path / "l.json"
+    p.write_text(json.dumps(LOCOMO))
+    eps = load_locomo(p)
+    ext = FakeExtractor()
+    run(RAGWithSummaries(client=ext), eps, FakeReader(), tmp_path / "rs", cache_dir=tmp_path / "c")
+    mem = GraphMemory(client=ext)
+    s = run(mem, eps, FakeReader(), tmp_path / "lm", cache_dir=tmp_path / "c")
+    assert s["builds"]["cache"] == 1                                  # it did reuse the cache
+    assert any(mem.info[n.node_id].kind == "state" for n in mem.nodes)  # and the facts are there
