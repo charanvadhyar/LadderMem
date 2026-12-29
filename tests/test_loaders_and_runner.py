@@ -154,3 +154,30 @@ def test_baselines_forget_to_budget(tmp_path):
     fifo.finish()
     fifo.forget(fifo.stored_tokens() // 2)
     assert all("D2:" in i for c in fifo.chunks for i in c.source_ids)     # the oldest session went first
+
+
+def test_factconsolidation_loader_and_reader_note(tmp_path):
+    import pandas as pd
+    from laddermem.data import load_memoryagentbench
+    ctx = "Here is a list of facts:\n0. Ann works for Acme.\n1. Ann works for Zeta.\n"
+    rows = [{"context": ctx, "questions": ["Who employs Ann?"], "answers": [["Zeta", "Zeta Inc"]],
+             "metadata": {"source": f"factconsolidation_{h}_6k"}} for h in ("sh", "mh")]
+    p = tmp_path / "cr.parquet"
+    pd.DataFrame(rows).to_parquet(p)
+    eps = load_memoryagentbench(p)
+    assert len(eps) == 1 and len(eps[0].turns) == 2 and len(eps[0].questions) == 2
+    q = eps[0].questions[0]
+    assert q.alt_answers == ["Zeta Inc"] and "newer" in q.reader_note
+    assert eps[0].turns[1].text == "1. Ann works for Zeta."
+
+    class Echo:
+        def chat(self, messages, max_tokens=None):
+            Echo.prompt = messages[0]["content"]
+            return "Zeta Inc."
+        def usage(self):
+            return {}
+    from laddermem.eval.runner import answer, score
+    pred, _ = answer(Echo(), q, [])
+    assert q.reader_note in Echo.prompt
+    s = score(q, pred, None)
+    assert s["sub_em"] == 1.0 and s["f1"] == 1.0

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import yaml
 
-from laddermem.data import load_locomo, load_longmemeval
+from laddermem.data import load_locomo, load_longmemeval, load_memoryagentbench
 from laddermem.eval.runner import run
 from laddermem.llm import ChatClient
 from laddermem.memory import SYSTEMS
@@ -56,7 +56,10 @@ def per_type(episodes, n, take_all, seed=0):
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/default.yaml")
-    ap.add_argument("--benchmark", choices=["locomo", "longmemeval_s", "longmemeval_oracle"], default="locomo")
+    ap.add_argument("--benchmark", choices=["locomo", "longmemeval_s", "longmemeval_oracle", "factconsolidation"],
+                    default="locomo")
+    ap.add_argument("--lengths", nargs="*", default=None,
+                    help="factconsolidation only: stream lengths to load, e.g. 6k 32k")
     ap.add_argument("--system", choices=sorted(SYSTEMS), default="rag")
     ap.add_argument("--limit", type=int, default=None, help="first N episodes (conversations or questions)")
     ap.add_argument("--split", choices=["dev", "test"], default=None,
@@ -89,7 +92,10 @@ def main() -> None:
     args = ap.parse_args()
 
     cfg = yaml.safe_load(Path(args.config).read_text())
-    if args.benchmark == "locomo":
+    if args.benchmark == "factconsolidation":
+        episodes = load_memoryagentbench(cfg["data"].get("factconsolidation",
+                                         "data/memoryagentbench/Conflict_Resolution.parquet"), args.lengths)
+    elif args.benchmark == "locomo":
         episodes = load_locomo(cfg["data"]["locomo"], include_adversarial=not args.no_adversarial)
     else:
         episodes = load_longmemeval(cfg["data"][args.benchmark])

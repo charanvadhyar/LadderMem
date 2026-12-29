@@ -44,14 +44,15 @@ The date in brackets is when that excerpt was said. Work out relative times from
 said on 8 May 2023 means 7 May 2023, "last year" said in 2023 means 2022. Write dates like
 "7 May 2023".
 If the excerpts do not contain the answer, reply "Not mentioned".
-{when}Question: {question}
+{note}{when}Question: {question}
 Answer:"""
 
 
 def answer(reader: ChatClient, q: Question, passages: list[Passage]) -> tuple[str, str]:
     context = "\n\n".join(p.text for p in passages) or "(no excerpts)"
     when = f"Today's date: {say_date(q.asked_at)}.\n" if q.asked_at else ""
-    pred = reader.chat([{"role": "user", "content": READER_PROMPT.format(context=context, when=when,
+    note = f"{q.reader_note}\n" if q.reader_note else ""
+    pred = reader.chat([{"role": "user", "content": READER_PROMPT.format(context=context, when=when, note=note,
                                                                          question=q.question)}])
     return pred, context
 
@@ -62,8 +63,11 @@ def score(q: Question, pred: str, judge_client: ChatClient | None) -> dict:
         ok = metrics.says_unanswerable(pred)
         out.update(f1=float(ok), bleu1=float(ok), em=float(ok))
     else:
-        out.update(f1=metrics.f1(pred, q.answer), bleu1=metrics.bleu1(pred, q.answer),
-                   em=metrics.exact_match(pred, q.answer))
+        golds = [q.answer] + [a for a in q.alt_answers if a]
+        out.update(f1=max(metrics.f1(pred, g) for g in golds), bleu1=metrics.bleu1(pred, q.answer),
+                   em=metrics.exact_match(pred, q.answer),
+                   sub_em=float(any(metrics.normalize(g) and metrics.normalize(g) in metrics.normalize(pred)
+                                    for g in golds)))
     if judge_client is not None:
         out["judge"] = float(judge_answer(judge_client, q, pred))
     return out

@@ -30,6 +30,7 @@ data:
   locomo: data/locomo/locomo10.json
   longmemeval_s: data/longmemeval/longmemeval_s_cleaned.json
   longmemeval_oracle: data/longmemeval/longmemeval_oracle.json
+  factconsolidation: data/memoryagentbench/Conflict_Resolution.parquet
 
 budget_tokenizer: Qwen/Qwen3-8B        # storage and read budgets are counted with this tokenizer for every reader
 output_dir: results

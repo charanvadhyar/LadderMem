@@ -29,6 +29,8 @@ class Question:
     asked_at: datetime | None = None
     unanswerable: bool = False
     adversarial_answer: str | None = None                 # LoCoMo category 5: the tempting wrong answer
+    alt_answers: list[str] = field(default_factory=list)  # other accepted gold answers
+    reader_note: str | None = None                        # benchmark rule shown to the reader (all systems)
 
 
 @dataclass

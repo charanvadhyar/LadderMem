@@ -19,4 +19,8 @@ fetch "$HF/longmemeval_s_cleaned.json" data/longmemeval/longmemeval_s_cleaned.js
 # The M variant is large; uncomment when needed.
 # fetch "$HF/longmemeval_m_cleaned.json" data/longmemeval/longmemeval_m_cleaned.json
 
+mkdir -p data/memoryagentbench
+fetch https://huggingface.co/datasets/ai-hyz/MemoryAgentBench/resolve/main/data/Conflict_Resolution-00000-of-00001.parquet \
+      data/memoryagentbench/Conflict_Resolution.parquet
+
 echo "done"
