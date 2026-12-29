@@ -38,10 +38,15 @@ from ..tokens import count_tokens, say_date
 from .base import Memory, Passage
 from .rag import _BM25, _tok
 
-# Attributes with one current value: a new value replaces the old one. Anything else
-# (friends, pets, trips, hobbies) accumulates, which is the safe default for unknown names.
-SINGLE_VALUED = {"works_at", "job_title", "lives_in", "studies_at", "relationship_status", "partner",
-                 "age", "goal", "health", "uses", "prefers", "plans_to", "pet_name"}
+# Attributes with one current value: a new value replaces the old one. Kept to attributes that by
+# definition hold one value at a time. Build b2 also listed plans_to, goal, uses, prefers, health,
+# pet_name and favorite_*: inspection of 30 sampled links (29 Dec 2026) found all 30 false (two
+# different plans, two foods, two pets chained as old and new), 8,466 links over 128 histories.
+SINGLE_VALUED = {"works_at", "job_title", "lives_in", "studies_at", "relationship_status", "partner", "age"}
+
+# Values the extractor sometimes emits for a missing fact; they never become facts.
+PLACEHOLDER_VALUES = {"not mentioned", "none", "unknown", "n/a", "na", "null", "not specified",
+                      "not stated", "unspecified", "no", ""}
 
 
 # How many other facts with the same entity and attribute retrieval may add for each picked fact,
@@ -50,11 +55,12 @@ SIBLINGS = 6
 
 # Bump when the way a graph is built from extraction replies changes, so cached graphs are rebuilt
 # (the replies themselves stay cached under PROMPT_VERSION and are reused).
-BUILD_VERSION = "b2"   # retrieval changes need no rebuild; only build changes bump this
+# b3: narrower single-valued attributes and placeholder values dropped (see SINGLE_VALUED).
+BUILD_VERSION = "b3"
 
 
 def single_valued(attribute: str) -> bool:
-    return attribute in SINGLE_VALUED or attribute.startswith(("favorite_", "favourite_", "current_"))
+    return attribute in SINGLE_VALUED
 
 
 @dataclass
@@ -224,6 +230,9 @@ class GraphMemory(Memory):
             when = self._session_time(sid)
             turn_rank = {tid: i for i, tid in enumerate(self.sessions[sid])}
             for f in sorted(ex.facts, key=lambda f: min((turn_rank.get(t, 1e9) for t in f.turns), default=1e9)):
+                if norm_value(f.value) in PLACEHOLDER_VALUES:
+                    self.stats["placeholders_skipped"] = self.stats.get("placeholders_skipped", 0) + 1
+                    continue
                 key = (norm_entity(f.entity), norm_attribute(f.attribute))
                 old = heads.get(key) if (f.kind == "state" and single_valued(key[1])) else None
                 if old is not None and norm_value(self.info[old.node_id].value) == norm_value(f.value):

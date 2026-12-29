@@ -34,11 +34,12 @@ def main() -> None:
     ap.add_argument("cache_dir")
     ap.add_argument("--benchmark", default="longmemeval_s", help="only used to name the output")
     ap.add_argument("--sample", type=int, default=30)
+    ap.add_argument("--build", default="b3", help="build version folder suffix, e.g. b2 or b3")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--only-episodes-in", default=None, help="a predictions.jsonl: use only its episodes")
     args = ap.parse_args()
 
-    builds = sorted(Path(args.cache_dir).glob("laddermem_x2_*_b2"))
+    builds = sorted(Path(args.cache_dir).glob(f"laddermem_x2_*_{args.build}"))
     if not builds:
         sys.exit(f"no cached LadderMem builds under {args.cache_dir}")
     folder = builds[0]

@@ -231,3 +231,28 @@ def test_oversized_turn_is_split_but_normal_turns_are_not():
     assert len(pieces) > 1 and all(p.turn_id == "s1:0" for p in pieces)
     assert mem._pieces(short) == [short]          # longer than a chunk, still not split
     assert all(sum(len(t.text.split()) for t in c) * 1.3 <= 13000 for c in mem._chunks(["s1:0", "s1:1"]))
+
+
+def test_b3_only_single_valued_attributes_chain_and_placeholders_are_dropped():
+    from laddermem.data.schema import Turn
+    from datetime import datetime
+
+    class Plans:
+        model = "fake"
+        def chat_many(self, batch, max_tokens=None, on_result=None):
+            out = []
+            for i, m in enumerate(batch):
+                tid = re.search(r"\[(\w+:\d+)\]", m[0]["content"]).group(1)
+                facts = [{"entity": "user", "attribute": "plans_to", "value": f"plan {i}", "kind": "state", "turns": [tid]},
+                         {"entity": "user", "attribute": "favorite_food", "value": "not mentioned", "kind": "state", "turns": [tid]},
+                         {"entity": "user", "attribute": "lives_in", "value": ["Delhi", "Pune"][i], "kind": "state", "turns": [tid]}]
+                out.append(json.dumps({"facts": facts, "summary": ""}))
+            return out
+
+    mem = GraphMemory(client=Plans())
+    for k, sid in enumerate(("s1", "s2")):
+        mem.write(Turn(f"{sid}:0", sid, "user", "hello", datetime(2023, 1 + k, 1)))
+    mem.finish()
+    assert mem.stats["supersessions"] == 1                     # only lives_in: Delhi -> Pune
+    assert mem.stats["placeholders_skipped"] == 2
+    assert not any(mem.info[n.node_id].value == "not mentioned" for n in mem.nodes)
