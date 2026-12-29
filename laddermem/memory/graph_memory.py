@@ -92,6 +92,7 @@ class GraphMemory(Memory):
     random_scores = False  # True: keep scores are random, not the heuristic
     max_turn_tokens = 12000  # a single turn longer than this is split for extraction
     no_facts = False       # True: summaries plus raw turn-and-reply chunks only, oldest dropped first
+    no_links = False       # True: version links removed (every version a separate, current fact)
 
     def __init__(self, client=None, tokenizer: str | None = None, chunk_tokens: int = 6000,
                  extract_max_tokens: int = 1500, extract_cache: str | None = None):
@@ -137,6 +138,10 @@ class GraphMemory(Memory):
             self.nodes, self.info = [], {}
             self.stats["turn_nodes"] = 0
             self._assign_turns_and_costs()
+        if self.no_links:
+            for n in self.nodes:
+                n.supersedes = None
+                n.superseded_by = None
         if not self.ladder:
             for n in self.nodes:                       # the triple-only level costs as much as the whole
                 n.cost[Level.FACT] = n.cost[Level.VERBATIM]
@@ -481,3 +486,10 @@ class RAGWithSummaries(GraphMemory):
     graph adds anything over summaries + RAG."""
     name = "rag_summaries"
     no_facts = True
+
+
+class LadderMemNoLinks(GraphMemory):
+    """Ablation: no version links at all (no "later replaced" notes, no pulling in the current
+    version, nothing for the chain-safe rule to act on). Tests the version chains themselves."""
+    name = "laddermem_nolinks"
+    no_links = True

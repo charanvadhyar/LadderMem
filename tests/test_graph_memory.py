@@ -256,3 +256,11 @@ def test_b3_only_single_valued_attributes_chain_and_placeholders_are_dropped():
     assert mem.stats["supersessions"] == 1                     # only lives_in: Delhi -> Pune
     assert mem.stats["placeholders_skipped"] == 2
     assert not any(mem.info[n.node_id].value == "not mentioned" for n in mem.nodes)
+
+
+def test_no_links_variant_removes_every_version_link():
+    from laddermem.memory import LadderMemNoLinks
+    m, ep = _built_as(LadderMemNoLinks)
+    assert all(n.superseded_by is None and n.supersedes is None for n in m.nodes)
+    text = "\n".join(p.text for p in m.retrieve(ep.questions[0], 2000))
+    assert "later replaced" not in text and "Zoho" in text and "Infosys" in text
