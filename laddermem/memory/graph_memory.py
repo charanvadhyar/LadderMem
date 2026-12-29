@@ -59,6 +59,20 @@ SIBLINGS = 6
 BUILD_VERSION = "b3"
 
 
+# Verified links (laddermem_verified): one short LLM check per candidate pair.
+VERIFY_VERSION = "1"
+VERIFY_PROMPT = """Two facts were taken from a person's conversations, the second said later.
+
+Older: {old}
+Newer: {new}
+
+Does the newer fact REPLACE the older one (the same thing changed, so the older value is no longer
+true: a new job, a count that went up, a newer purchase of the same kind), are BOTH still true at
+once (two different plans, two hobbies, two pets), or are they UNRELATED (different things, or not
+about the person's own life, such as role-play, a pasted document or a question about someone else)?
+Reply with exactly one word: REPLACES, BOTH or UNRELATED."""
+
+
 def single_valued(attribute: str) -> bool:
     return attribute in SINGLE_VALUED
 
@@ -93,6 +107,7 @@ class GraphMemory(Memory):
     max_turn_tokens = 12000  # a single turn longer than this is split for extraction
     no_facts = False       # True: summaries plus raw turn-and-reply chunks only, oldest dropped first
     no_links = False       # True: version links removed (every version a separate, current fact)
+    verify_links = False   # True: candidate links for any attribute, kept only if the LLM says REPLACES
 
     def __init__(self, client=None, tokenizer: str | None = None, chunk_tokens: int = 6000,
                  extract_max_tokens: int = 1500, extract_cache: str | None = None):
@@ -122,7 +137,7 @@ class GraphMemory(Memory):
 
     @property
     def build_tag(self) -> str:
-        return f"{self.cache_tag}_{BUILD_VERSION}"
+        return f"{self.cache_tag}_{BUILD_VERSION}" + (f"v{VERIFY_VERSION}" if self.verify_links else "")
 
     def load(self, path) -> bool:
         ok = super().load(path)
@@ -227,6 +242,7 @@ class GraphMemory(Memory):
         extracted = self._extract() if self.client is not None else {}
         order = sorted(self.sessions, key=lambda s: (self._session_time(s) or datetime.min))
         heads: dict[tuple[str, str], FactNode] = {}
+        candidates: list[tuple[FactNode, FactNode]] = []
         for sid in order:
             ex = extracted.get(sid)
             if ex is None:
@@ -239,24 +255,78 @@ class GraphMemory(Memory):
                     self.stats["placeholders_skipped"] = self.stats.get("placeholders_skipped", 0) + 1
                     continue
                 key = (norm_entity(f.entity), norm_attribute(f.attribute))
-                old = heads.get(key) if (f.kind == "state" and single_valued(key[1])) else None
+                if self.verify_links:          # candidate: the latest fact with this entity and attribute
+                    old = heads.get(key)
+                else:
+                    old = heads.get(key) if (f.kind == "state" and single_valued(key[1])) else None
                 if old is not None and norm_value(self.info[old.node_id].value) == norm_value(f.value):
                     self.info[old.node_id].cited.extend(t for t in f.turns if t not in self.info[old.node_id].cited)
                     self.stats["reaffirmed"] += 1
                     continue
-                node = FactNode(node_id=f"n{len(self.nodes)}", key=key if f.kind == "state" else
-                                (key[0], f"{key[1]}#{len(self.nodes)}"), value=f.value, valid_from=when)
+                node = FactNode(node_id=f"n{len(self.nodes)}", key=key if (f.kind == "state" or self.verify_links)
+                                else (key[0], f"{key[1]}#{len(self.nodes)}"), value=f.value, valid_from=when)
                 self.nodes.append(node)
                 self.info[node.node_id] = NodeInfo(f.entity, f.attribute, f.value, f.kind, when, sid, list(f.turns),
                                                    when=f.when)
                 self.stats["facts"] += 1
-                if old is not None:
+                if old is not None and self.verify_links:
+                    candidates.append((old, node))
+                elif old is not None:
                     link_supersession(old, node, when)
                     self.stats["supersessions"] += 1
-                if f.kind == "state" and single_valued(key[1]):
+                if self.verify_links or (f.kind == "state" and single_valued(key[1])):
                     heads[key] = node
+        if self.verify_links and candidates:
+            self._verify_and_link(candidates)
         self._assign_turns_and_costs()
         self._apply_variant()
+
+    # ---- verified version links ---------------------------------------------------------
+    def _fact_line(self, n: FactNode) -> str:
+        inf = self.info[n.node_id]
+        src = ""
+        if inf.cited and inf.cited[0] in self.turns:
+            t = self.turns[inf.cited[0]]
+            src = f' (from {t.speaker}: "{t.text[:300]}")'
+        return f"{inf.entity} - {inf.attribute.replace('_', ' ')}: {inf.value}, said {_stamp(inf.time)}{src}"
+
+    def _verify_and_link(self, pairs: list[tuple[FactNode, FactNode]]) -> None:
+        """Ask the LLM about each candidate pair; link only those where the newer fact replaces the
+        older one. Replies are cached on disk by prompt, like extraction replies."""
+        prompts = [VERIFY_PROMPT.format(old=self._fact_line(a), new=self._fact_line(b)) for a, b in pairs]
+        replies: list[str | None] = [None] * len(pairs)
+        folder = Path(self.extract_cache) / f"verify_{VERIFY_VERSION}_{self.cache_tag}" if self.extract_cache else None
+        paths = [folder / f"{hashlib.sha1(pr.encode()).hexdigest()}.txt" for pr in prompts] if folder else []
+        if folder:
+            folder.mkdir(parents=True, exist_ok=True)
+            for i, path in enumerate(paths):
+                if path.exists():
+                    replies[i] = path.read_text(encoding="utf-8")
+        todo = [i for i, r in enumerate(replies) if r is None]
+
+        def keep(j: int, r: str) -> None:
+            i = todo[j]
+            replies[i] = r
+            if folder:
+                tmp = paths[i].with_name(f"{paths[i].name}.{os.getpid()}.{threading.get_ident()}.tmp")
+                tmp.write_text(r, encoding="utf-8")
+                tmp.replace(paths[i])
+
+        fresh = self.client.chat_many([[{"role": "user", "content": prompts[i]}] for i in todo],
+                                      max_tokens=8, on_result=keep) if todo else []
+        for j, r in enumerate(fresh):
+            if replies[todo[j]] is None:
+                keep(j, r)
+        verdicts = {"REPLACES": 0, "BOTH": 0, "UNRELATED": 0, "unparsed": 0}
+        for (a, b), r in zip(pairs, replies):
+            word = (r or "").strip().upper()
+            v = next((k for k in ("REPLACES", "BOTH", "UNRELATED") if word.startswith(k)), "unparsed")
+            verdicts[v] += 1
+            if v == "REPLACES" and a.superseded_by is None and b.supersedes is None:
+                link_supersession(a, b, b.valid_from)
+                self.stats["supersessions"] += 1
+        self.stats["candidate_links"] = len(pairs)
+        self.stats["verdicts"] = verdicts
 
     def _assign_turns_and_costs(self) -> None:
         owner: dict[str, str] = {}
@@ -493,3 +563,17 @@ class LadderMemNoLinks(GraphMemory):
     version, nothing for the chain-safe rule to act on). Tests the version chains themselves."""
     name = "laddermem_nolinks"
     no_links = True
+
+
+class LadderMemVerified(GraphMemory):
+    """LadderMem with verified version links: the chain-safe rule acts only on links the LLM
+    confirmed as real replacements."""
+    name = "laddermem_verified"
+    verify_links = True
+
+
+class LadderMemVerifiedNoChain(GraphMemory):
+    """The same verified links, without the chain-safe rule (isolates the rule's effect)."""
+    name = "laddermem_verified_nochain"
+    verify_links = True
+    chain_safe = False

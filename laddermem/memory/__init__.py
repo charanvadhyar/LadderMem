@@ -1,7 +1,8 @@
 from .base import Memory, Passage
 from .full_context import FullContextMemory
 from .graph_memory import (GraphMemory, LadderMemNoChain, LadderMemNoLadder, LadderMemRandomScore,
-                           LadderMemSummariesOnly, RAGWithSummaries, LadderMemNoLinks)
+                           LadderMemSummariesOnly, RAGWithSummaries, LadderMemNoLinks,
+                           LadderMemVerified, LadderMemVerifiedNoChain)
 from .rag import RAGMemory
 
 class RAGRandomMemory(RAGMemory):
@@ -16,6 +17,7 @@ SYSTEMS = {"full_context": FullContextMemory, "rag": RAGMemory, "rag_random": RA
            "laddermem": GraphMemory, "laddermem_summaries": LadderMemSummariesOnly,
            "laddermem_noladder": LadderMemNoLadder, "laddermem_nochain": LadderMemNoChain,
            "laddermem_random": LadderMemRandomScore, "rag_summaries": RAGWithSummaries,
-           "laddermem_nolinks": LadderMemNoLinks}
+           "laddermem_nolinks": LadderMemNoLinks, "laddermem_verified": LadderMemVerified,
+           "laddermem_verified_nochain": LadderMemVerifiedNoChain}
 
 __all__ = ["Memory", "Passage", "FullContextMemory", "GraphMemory", "RAGMemory", "RAGRandomMemory", "SYSTEMS"]

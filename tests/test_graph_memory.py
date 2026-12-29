@@ -264,3 +264,45 @@ def test_no_links_variant_removes_every_version_link():
     assert all(n.superseded_by is None and n.supersedes is None for n in m.nodes)
     text = "\n".join(p.text for p in m.retrieve(ep.questions[0], 2000))
     assert "later replaced" not in text and "Zoho" in text and "Infosys" in text
+
+
+def test_verified_links_keep_only_replacements(tmp_path):
+    from laddermem.data.schema import Turn
+    from datetime import datetime
+    from laddermem.memory import LadderMemVerified
+
+    class Both:
+        model = "fake"
+        verify_calls = 0
+        def chat_many(self, batch, max_tokens=None, on_result=None):
+            out = []
+            for m in batch:
+                text = m[0]["content"]
+                if text.startswith("Two facts"):
+                    Both.verify_calls += 1
+                    out.append("REPLACES" if "lens" in text else "BOTH")
+                    continue
+                tid = re.search(r"\[(\w+:\d+)\]", text).group(1)
+                k = int(tid[1])
+                facts = [{"entity": "user", "attribute": "bought", "value": ["14mm lens", "70-200mm lens"][k - 1],
+                          "kind": "event", "turns": [tid]},
+                         {"entity": "user", "attribute": "plans_to", "value": f"plan {k}", "kind": "state", "turns": [tid]}]
+                out.append(json.dumps({"facts": facts, "summary": ""}))
+            return out
+
+    def build():
+        mem = LadderMemVerified(client=Both(), extract_cache=str(tmp_path))
+        for k, sid in enumerate(("s1", "s2")):
+            mem.write(Turn(f"{sid}:0", sid, "user", "hello", datetime(2023, 1 + k, 1)))
+        mem.finish()
+        return mem
+
+    mem = build()
+    assert mem.stats["candidate_links"] == 2 and mem.stats["verdicts"]["REPLACES"] == 1
+    assert mem.stats["supersessions"] == 1                     # the lens, not the two plans
+    old = next(n for n in mem.nodes if mem.info[n.node_id].value == "14mm lens")
+    assert mem.info[old.superseded_by.node_id].value == "70-200mm lens"
+    calls = Both.verify_calls
+    build()
+    assert Both.verify_calls == calls                          # verification replies were cached
+    assert mem.build_tag.endswith("_b3v1")

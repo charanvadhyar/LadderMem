@@ -59,6 +59,8 @@ def main() -> None:
     ap.add_argument("--benchmark", choices=["locomo", "longmemeval_s", "longmemeval_oracle"], default="locomo")
     ap.add_argument("--system", choices=sorted(SYSTEMS), default="rag")
     ap.add_argument("--limit", type=int, default=None, help="first N episodes (conversations or questions)")
+    ap.add_argument("--split", choices=["dev", "test"], default=None,
+                    help="only the episodes of this half of configs/ku_split.json (knowledge-update questions)")
     ap.add_argument("--per-type", type=int, default=None,
                     help="N episodes of each question type (fixed seed), plus every episode of --all-of types")
     ap.add_argument("--all-of", nargs="*", default=[], help="question types to take in full, e.g. knowledge-update")
@@ -91,7 +93,11 @@ def main() -> None:
         episodes = load_locomo(cfg["data"]["locomo"], include_adversarial=not args.no_adversarial)
     else:
         episodes = load_longmemeval(cfg["data"][args.benchmark])
-    if args.per_type is not None:
+    if args.split:
+        split = json.load(open(Path(__file__).resolve().parents[1] / "configs" / "ku_split.json"))
+        ids = set(split[args.split])
+        episodes = [e for e in episodes if e.episode_id in ids]
+    elif args.per_type is not None:
         episodes = per_type(episodes, args.per_type, set(args.all_of))
     elif args.sample:
         episodes = stratified(episodes, args.sample)
