@@ -36,6 +36,8 @@ def main() -> None:
     ap.add_argument("--metric", default="f1")
     ap.add_argument("--show", default=None, help="question type to print examples for")
     ap.add_argument("--examples", type=int, default=5)
+    ap.add_argument("--disagree", action="store_true",
+                    help="with --show: only questions where the first two systems score differently")
     ap.add_argument("--exclude-episodes", nargs="*", default=[], help="e.g. the dev conversation")
     ap.add_argument("--bootstrap", type=int, default=10000,
                     help="paired bootstrap resamples for the difference of each system vs the first")
@@ -105,7 +107,11 @@ def main() -> None:
 
     if args.show:
         print(f"\nExamples, {args.show}:")
-        ks = sorted(types.get(args.show, []))[: args.examples]
+        ks = sorted(types.get(args.show, []))
+        if args.disagree and len(args.systems) > 1:
+            a, b = args.systems[:2]
+            ks = [k for k in ks if abs(runs[a][k].get(args.metric, 0) - runs[b][k].get(args.metric, 0)) > 0.2]
+        ks = ks[: args.examples]
         for k in ks:
             r0 = runs[args.systems[0]][k]
             print(f"\nQ: {r0['question']}\n   gold: {r0['gold']}")
