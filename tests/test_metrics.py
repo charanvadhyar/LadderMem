@@ -42,3 +42,20 @@ def test_claude_request_shape_and_temperature_rule():
     text, pin, pout = c._parse({"content": [{"type": "thinking", "thinking": "x"}, {"type": "text", "text": " 7 May "}],
                                 "usage": {"input_tokens": 3, "output_tokens": 2}})
     assert (text, pin, pout) == ("7 May", 3, 2)
+
+
+def test_judge_marks_abstention_on_answerable_question_wrong_without_asking():
+    from laddermem.data.schema import Question
+    from laddermem.eval.judge import judge
+
+    class AlwaysCorrect:
+        calls = 0
+        def chat(self, *a, **k):
+            AlwaysCorrect.calls += 1
+            return "CORRECT"
+
+    q = Question("q", "Where did I go?", "Paris", "knowledge-update")
+    assert judge(AlwaysCorrect(), q, "Not mentioned") is False and AlwaysCorrect.calls == 0
+    assert judge(AlwaysCorrect(), q, "Paris") is True
+    qa = Question("q2", "What is my cat's name?", None, "single-session-user", unanswerable=True)
+    assert judge(AlwaysCorrect(), qa, "Not mentioned") is True

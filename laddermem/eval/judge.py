@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from ..data.schema import Question
 from ..llm.client import ChatClient
+from .metrics import says_unanswerable
 
 JUDGE_PROMPT = """You are grading an answer to a question about a past conversation.
 
@@ -28,6 +29,10 @@ RULE_UPDATE = (RULE_ANSWERABLE + " The fact changed over time: an answer that gi
 
 
 def judge(client: ChatClient, q: Question, pred: str) -> bool:
+    # Settled by rule, not by the model: an abstention ("Not mentioned") on a question that has an
+    # answer is wrong. A weak judge (Qwen3-8B, Dec 2026) marked most such abstentions CORRECT.
+    if not q.unanswerable and says_unanswerable(pred):
+        return False
     if q.unanswerable:
         rule, gold = RULE_UNANSWERABLE, "(not answerable)"
     elif q.qtype == "knowledge-update":
