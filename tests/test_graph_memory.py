@@ -217,3 +217,17 @@ def test_rag_with_summaries_keeps_no_facts_and_drops_oldest_chunks():
     kept = [n for n in m.nodes if n.level == Level.VERBATIM]
     gone = [n for n in m.nodes if n.level < Level.VERBATIM]
     assert kept and gone and max(m.info[n.node_id].time for n in gone) <= min(m.info[n.node_id].time for n in kept)
+
+
+def test_oversized_turn_is_split_but_normal_turns_are_not():
+    from laddermem.data.schema import Turn
+    from datetime import datetime
+    mem = GraphMemory(client=None)
+    long = Turn("s1:0", "s1", "assistant", "word " * 20000, datetime(2023, 1, 1))
+    short = Turn("s1:1", "s1", "user", "word " * 7000, datetime(2023, 1, 1))
+    for t in (long, short):
+        mem.write(t)
+    pieces = mem._pieces(long)
+    assert len(pieces) > 1 and all(p.turn_id == "s1:0" for p in pieces)
+    assert mem._pieces(short) == [short]          # longer than a chunk, still not split
+    assert all(sum(len(t.text.split()) for t in c) * 1.3 <= 13000 for c in mem._chunks(["s1:0", "s1:1"]))

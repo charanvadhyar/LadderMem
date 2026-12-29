@@ -27,7 +27,7 @@ import os
 import re
 import threading
 from pathlib import Path
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from ..data.schema import Question, Turn
@@ -84,6 +84,7 @@ class GraphMemory(Memory):
     chain_safe = True      # False: forgetting ignores the order of versions
     summaries_only = False # True: store only session summaries
     random_scores = False  # True: keep scores are random, not the heuristic
+    max_turn_tokens = 12000  # a single turn longer than this is split for extraction
     no_facts = False       # True: summaries plus raw turn-and-reply chunks only, oldest dropped first
 
     def __init__(self, client=None, tokenizer: str | None = None, chunk_tokens: int = 6000,
@@ -146,10 +147,21 @@ class GraphMemory(Memory):
         self.turns[turn.turn_id] = turn
         self.sessions.setdefault(turn.session_id, []).append(turn.turn_id)
 
+    def _pieces(self, t: Turn) -> list[Turn]:
+        """A turn longer than a chunk (some LongMemEval assistant turns run to 15K tokens) is
+        split into word windows that keep its turn id, so no extraction prompt overflows."""
+        # Only turns that would overflow the server's window are split (12K tokens leaves room for
+        # the prompt and a 1.5K reply in a 16K context), so every prompt that worked before is unchanged.
+        n = count_tokens(t.text, self.tokenizer)
+        if n <= self.max_turn_tokens:
+            return [t]
+        words = t.text.split()
+        k = max(1, int(len(words) * self.chunk_tokens / n * 0.9))
+        return [replace(t, text=" ".join(words[i:i + k])) for i in range(0, len(words), k)]
+
     def _chunks(self, turn_ids: list[str]) -> list[list[Turn]]:
         out, cur, used = [], [], 0
-        for tid in turn_ids:
-            t = self.turns[tid]
+        for t in (piece for tid in turn_ids for piece in self._pieces(self.turns[tid])):
             n = count_tokens(t.text, self.tokenizer)
             if cur and used + n > self.chunk_tokens:
                 out.append(cur)

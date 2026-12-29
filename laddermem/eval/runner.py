@@ -148,7 +148,17 @@ def run(memory: Memory, episodes: list[Episode], reader: ChatClient, out_dir: st
                 os.fsync(log.fileno())
                 bar.update(1)
 
+        failed: list[dict] = []
+
         def episode(ep: Episode, todo: list[Question]) -> None:
+            try:
+                _episode(ep, todo)
+            except Exception as e:                      # one bad history must not stop the run
+                with lock:
+                    failed.append({"episode": ep.episode_id, "error": f"{type(e).__name__}: {str(e)[:300]}"})
+                    bar.write(f"episode {ep.episode_id} failed: {type(e).__name__}: {str(e)[:200]}")
+
+        def _episode(ep: Episode, todo: list[Question]) -> None:
             mem = memory if (concurrency == 1 or (episode_concurrency or concurrency) == 1) else memory.fresh()
             how = _build(mem, ep, cache_dir)
             full_tokens = mem.stored_tokens()
@@ -187,6 +197,7 @@ def run(memory: Memory, episodes: list[Episode], reader: ChatClient, out_dir: st
                    reader_usage_this_session=reader.usage(),
                    extractor_usage_this_session=extractor.usage() if extractor is not None else None,
                    judge_usage_this_session=judge_client.usage() if judge_client else None)
+    summary["failed_episodes"] = failed
     if forget_stats:
         summary["forgetting"] = {k: sum(f.get(k, 0) for f in forget_stats)
                                  for k in ("moves", "overrides") if any(k in f for f in forget_stats)}
