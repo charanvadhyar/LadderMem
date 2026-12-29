@@ -37,12 +37,31 @@ def stratified(episodes, n, seed=0):
     return out
 
 
+def per_type(episodes, n, take_all, seed=0):
+    """n episodes of each question type (seeded shuffle), every episode of the types in take_all."""
+    import random
+    groups = {}
+    for ep in episodes:
+        groups.setdefault(ep.questions[0].qtype if ep.questions else "", []).append(ep)
+    out = []
+    for t in sorted(groups):
+        g = list(groups[t])
+        if t not in take_all:
+            random.Random(seed).shuffle(g)
+            g = g[:n]
+        out.extend(g)
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="configs/default.yaml")
     ap.add_argument("--benchmark", choices=["locomo", "longmemeval_s", "longmemeval_oracle"], default="locomo")
     ap.add_argument("--system", choices=sorted(SYSTEMS), default="rag")
     ap.add_argument("--limit", type=int, default=None, help="first N episodes (conversations or questions)")
+    ap.add_argument("--per-type", type=int, default=None,
+                    help="N episodes of each question type (fixed seed), plus every episode of --all-of types")
+    ap.add_argument("--all-of", nargs="*", default=[], help="question types to take in full, e.g. knowledge-update")
     ap.add_argument("--sample", type=int, default=None,
                     help="N episodes spread evenly over question types (fixed seed); for pilots")
     ap.add_argument("--budget", type=float, default=1.0, help="storage budget as a fraction of the history")
@@ -72,7 +91,9 @@ def main() -> None:
         episodes = load_locomo(cfg["data"]["locomo"], include_adversarial=not args.no_adversarial)
     else:
         episodes = load_longmemeval(cfg["data"][args.benchmark])
-    if args.sample:
+    if args.per_type is not None:
+        episodes = per_type(episodes, args.per_type, set(args.all_of))
+    elif args.sample:
         episodes = stratified(episodes, args.sample)
     elif args.limit:
         episodes = episodes[: args.limit]
